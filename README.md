@@ -7,27 +7,29 @@ Precision custom meal prep, batch-cooking, and zero-waste grocery optimization.
 - Next.js App Router + TypeScript
 - Tailwind CSS v4
 - Lucide React icons
-- Client-side meal engine (`unitConverter`, `mealEngine`)
+- Client-side meal engine (`unitConverter`, `mealEngine`) for scoring, grocery consolidation, price-per-serving, and batch timelines
 - **Cloudflare Workers + D1** API for email/password + Microsoft Entra SSO and account persistence (profile, meal plan, pantry, grocery checks, trial)
 - **MSAL (auth code + PKCE)** on signup/signin; Worker verifies ID tokens and issues `pp_session` cookies
-- **Keyless food data**: large local ingredient + recipe catalog; optional [Open Food Facts](https://world.openfoodfacts.org/) and [TheMealDB](https://www.themealdb.com/) (no API-key signup, no paid plans)
+- **AI-only meal generation** via **Cloudflare Workers AI** (free daily Neurons; no user API keys, no paid food APIs)
 
-## Food & recipe data (no API keys)
+## AI meal generation (free path)
 
-PantryPilot does **not** require USDA FoodData Central, Spoonacular, or any paid food API.
+Plan generation does **not** rely on a big static recipe database or paid LLM keys.
 
-| Source | Auth | Used for |
-|--------|------|----------|
-| Local catalog (`data/ingredients.ts`, `data/recipes.ts`) | None | Primary pantry search, dislikes/likes, meal generation |
-| Open Food Facts | None (send a descriptive `User-Agent`) | Optional extra ingredient search hits |
-| TheMealDB free endpoints | None (public test key `1` in the URL path) | Optional recipe pool enrichment |
+| Layer | What it does | Cost / keys |
+|-------|----------------|-------------|
+| **Primary** — `POST /meals/generate` on the Worker | Cloudflare Workers AI (`@cf/meta/llama-3.1-8b-instruct`) with JSON schema; receives full preferences (diet, allergies, dislikes, cuisines, spice, budget, cook time, household, goals, pantry) and returns a fresh recipe pool | Cloudflare free Neuron allocation (binding — nothing on the client) |
+| **Fallback** — `lib/ai/generativePlanner.ts` | Preference-aware deterministic generative planner (builds recipes from ingredient templates; not sampling the static DB) | Fully offline / free |
+| **Tiny last resort** | Small static slice only if generation fails mid-flow | Free |
 
-If remotes are down or rate-limited, generation falls back to the local catalog automatically. Nothing in onboarding or plan generation is blocked on API keys.
+Existing engines still run on the AI pool: pantry/synergy scoring, grocery consolidation + pantry credit, price-per-serving, weekly macros, batch-prep timeline.
 
-### Optional remote endpoints (built-in)
+**Why Workers AI (not Groq/Gemini/user keys):** binding keeps secrets off the browser; free tier needs no user signup; fits the existing `pantrypilot-api` Worker. A high-quality generative planner covers local/dev when the AI binding is offline.
 
-- `GET /api/foods/search?q=…` — local-first search, then Open Food Facts
-- `POST /api/recipes/pool` — local recipes + optional TheMealDB imports
+### Optional food search (not used for plan generation)
+
+- `GET /api/foods/search?q=…` — local-first pantry/dislike search, then Open Food Facts (keyless)
+- Local ingredient dictionary still powers unit conversion + grocery aisles
 
 ## Run locally (Next + Worker)
 
@@ -149,8 +151,19 @@ Rebuild/redeploy the Next app after changing `NEXT_PUBLIC_API_URL`.
 | GET/PUT | `/subscription` | Trial / Pro status |
 | POST | `/subscription/activate-trial` | Mock card → trial persisted |
 | PUT | `/state/full` | Full account snapshot (frontend sync) |
+| POST | `/meals/generate` | Auth required. Body `{ profile }` → Workers AI recipe pool (`recipes`, optional `ingredients`, `log`) |
 
 Auth uses **PBKDF2-SHA256** password hashes (Web Crypto) and an **HttpOnly** `pp_session` cookie (HMAC’d token stored in D1).
+
+### Workers AI binding
+
+`workers/wrangler.jsonc` includes `"ai": { "binding": "AI" }`. After pulling this branch, **redeploy the Worker** so production gets `/meals/generate` + the AI binding:
+
+```bash
+npm run api:deploy
+```
+
+Local `npm run api:dev` uses the same binding (requires Wrangler login for real model calls). Without it, the app automatically uses the on-device generative planner.
 
 ## Microsoft sign-in (alongside email/password)
 
@@ -209,13 +222,13 @@ Production: set `AZURE_CLIENT_ID` as a Worker var/secret (same value as the publ
 
 1. Landing → Sign up / Sign in
 2. Mock card → start free trial (persisted in D1)
-3. 4-step onboarding → **Generate plan** (first plan for new accounts)
+3. 2-step onboarding (advanced options collapsed) → **Build my meal plan** (AI / generative)
 4. Dashboard: Meal Plan, Grocery, Batch Prep, Pantry
-5. Dev Controls (dashboard) for personas / trial day simulation
+5. Dev Controls (dashboard) for personas / trial day simulation (mock card trial stays; no Instant Demo account)
 
 ## Data
 
-- 200+ ingredients in `data/ingredients.ts` (local primary catalog)
-- 60+ meal-prep recipes in `data/recipes.ts` (local primary catalog)
-- Optional enrichment via Open Food Facts + TheMealDB (keyless; never required)
-- Onboarding extras: cuisine tags, spice level, cook-time cap, liked/weird tastes, budget up to $500, catalog search for pantry & dislikes
+- Ingredient dictionary in `data/ingredients.ts` (units, aisles, prices — used by engines + pantry search)
+- Static `data/recipes.ts` is **not** the plan-generation source (tiny mid-flow fallback only)
+- AI / generative recipes register into the runtime catalog for grocery + batch engines
+- Onboarding: diet, allergies, dislikes, pantry, schedule, budget, household; advanced = cuisine, spice, cook-time, likes, tools
