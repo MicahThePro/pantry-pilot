@@ -139,11 +139,20 @@ export async function signOut(): Promise<void> {
   await signOutMicrosoftLocal();
 }
 
-export async function fetchSession(): Promise<AuthResult | { ok: true; session: null; state: null }> {
+/**
+ * Probe Worker cookie session.
+ * - 401 → definitively anonymous
+ * - network/CORS/5xx → ok:false (caller must NOT treat as signed-out — avoids auth flicker)
+ */
+export async function fetchSession(): Promise<
+  | { ok: true; session: AuthSession; state: AppPersistedState }
+  | { ok: true; session: null; state: null }
+  | { ok: false; error: string; status: number }
+> {
   const result = await apiMe();
   if (!result.ok) {
     if (result.status === 401) return { ok: true, session: null, state: null };
-    return { ok: false, error: result.error };
+    return { ok: false, error: result.error, status: result.status };
   }
   return {
     ok: true,

@@ -10,12 +10,24 @@ export function error(message: string, status = 400): Response {
   return json({ error: message }, { status });
 }
 
-export function corsHeaders(env: Env, request: Request): Headers {
-  const origin = request.headers.get('Origin') ?? '';
-  const allowed = (env.CORS_ORIGIN || 'http://localhost:3000')
+/** Default local SPA origins (localhost vs 127.0.0.1 are different sites). */
+export const DEFAULT_CORS_ORIGINS = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+];
+
+export function allowedCorsOrigins(env: Env): string[] {
+  const fromEnv = (env.CORS_ORIGIN || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  // Always allow common local SPA hosts so localhost↔127.0.0.1 doesn't break cookies.
+  return Array.from(new Set([...DEFAULT_CORS_ORIGINS, ...fromEnv]));
+}
+
+export function corsHeaders(env: Env, request: Request): Headers {
+  const origin = request.headers.get('Origin') ?? '';
+  const allowed = allowedCorsOrigins(env);
   const headers = new Headers();
   if (origin && allowed.includes(origin)) {
     headers.set('Access-Control-Allow-Origin', origin);
@@ -69,6 +81,8 @@ export function setCookie(
     secure?: boolean;
     sameSite?: 'Lax' | 'Strict' | 'None';
     path?: string;
+    /** CHIPS — required for many browsers when SPA origin ≠ API host (e.g. localhost → workers.dev). */
+    partitioned?: boolean;
   }
 ): string {
   const parts = [
@@ -78,18 +92,28 @@ export function setCookie(
     `SameSite=${options.sameSite ?? 'Lax'}`,
   ];
   if (options.httpOnly !== false) parts.push('HttpOnly');
+  // Secure is mandatory for SameSite=None; never set Secure on plain HTTP (browser drops the cookie).
   if (options.secure) parts.push('Secure');
+  if (options.partitioned && options.secure && options.sameSite === 'None') {
+    parts.push('Partitioned');
+  }
   return parts.join('; ');
 }
 
 export function clearCookie(
   name: string,
-  secure = false,
-  sameSite: 'Lax' | 'Strict' | 'None' = 'Lax'
+  options: {
+    secure?: boolean;
+    sameSite?: 'Lax' | 'Strict' | 'None';
+    partitioned?: boolean;
+  } = {}
 ): string {
+  const sameSite = options.sameSite ?? 'Lax';
+  const secure = Boolean(options.secure) || sameSite === 'None';
   return setCookie(name, '', {
     maxAge: 0,
-    secure: secure || sameSite === 'None',
+    secure,
     sameSite,
+    partitioned: options.partitioned,
   });
 }

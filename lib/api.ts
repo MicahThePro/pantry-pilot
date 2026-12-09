@@ -31,23 +31,45 @@ export interface MeResponse {
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string; status: number };
 
+export type ApiRequestOptions = RequestInit & {
+  /** Abort / fail the fetch after this many ms (client-side). */
+  timeoutMs?: number;
+};
+
 function apiBase(): string {
   const raw = process.env.NEXT_PUBLIC_API_URL?.trim();
-  return (raw && raw.replace(/\/+$/, '')) || 'http://127.0.0.1:8787';
+  // Prefer localhost over 127.0.0.1 so SPA at http://localhost:3000 stays same-site with the API.
+  return (raw && raw.replace(/\/+$/, '')) || 'http://localhost:8787';
 }
 
 async function request<T>(
   path: string,
-  init: RequestInit = {}
+  init: ApiRequestOptions = {}
 ): Promise<ApiResult<T>> {
   const url = `${apiBase()}${path.startsWith('/') ? path : `/${path}`}`;
+  const { timeoutMs, signal: outerSignal, ...rest } = init;
+
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onOuterAbort = () => controller.abort(outerSignal?.reason);
+  if (outerSignal) {
+    if (outerSignal.aborted) controller.abort(outerSignal.reason);
+    else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  if (timeoutMs && timeoutMs > 0) {
+    timer = setTimeout(() => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)), timeoutMs);
+  }
+
   try {
     const res = await fetch(url, {
-      ...init,
+      ...rest,
+      // Always send/store cookies — required for pp_session across SPA ↔ Worker hosts.
       credentials: 'include',
+      mode: 'cors',
+      signal: controller.signal,
       headers: {
         'Content-Type': 'application/json',
-        ...(init.headers ?? {}),
+        ...(rest.headers ?? {}),
       },
     });
     const text = await res.text();
@@ -67,12 +89,25 @@ async function request<T>(
       return { ok: false, error: message, status: res.status };
     }
     return { ok: true, data: body as T };
-  } catch {
+  } catch (err) {
+    const aborted =
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      (err instanceof Error && /timed out|aborted/i.test(err.message));
+    if (aborted) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : `Request timed out after ${timeoutMs ?? '?'}ms`,
+        status: 408,
+      };
+    }
     return {
       ok: false,
       error: `Cannot reach API at ${apiBase()}. Start the Worker with npm run api:dev.`,
       status: 0,
     };
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
   }
 }
 
@@ -179,9 +214,13 @@ export async function apiResetState(): Promise<ApiResult<{ state: ApiAccountStat
   return request('/state/reset', { method: 'POST', body: '{}' });
 }
 
+/** Client budget for Workers AI — must be ≤ Worker overall timeout + network slack. */
+export const AI_MEALS_CLIENT_TIMEOUT_MS = 14_000;
+
 /** Preference-aware meal generation via Worker → Cloudflare Workers AI (free Neurons). */
 export async function apiGenerateMeals(
-  profile: Record<string, unknown>
+  profile: Record<string, unknown>,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<
   ApiResult<{
     recipes: unknown[];
@@ -194,6 +233,8 @@ export async function apiGenerateMeals(
   return request('/meals/generate', {
     method: 'POST',
     body: JSON.stringify({ profile }),
+    timeoutMs: options.timeoutMs ?? AI_MEALS_CLIENT_TIMEOUT_MS,
+    signal: options.signal,
   });
 }
 

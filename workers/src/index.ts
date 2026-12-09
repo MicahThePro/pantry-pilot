@@ -58,18 +58,35 @@ function requireSecret(env: Env): string | null {
   return secret ? secret : null;
 }
 
-function cookieSameSite(request: Request): 'Lax' | 'None' {
-  // Cross-origin SPA → workers.dev needs SameSite=None; Secure so credentials work.
+function isCrossOriginRequest(request: Request): boolean {
   const origin = request.headers.get('Origin');
-  if (!origin) return 'Lax';
+  if (!origin) return false;
   try {
-    const reqOrigin = new URL(request.url).origin;
-    const browserOrigin = new URL(origin).origin;
-    if (browserOrigin !== reqOrigin) return 'None';
+    return new URL(origin).origin !== new URL(request.url).origin;
   } catch {
-    /* ignore bad Origin */
+    return false;
   }
-  return 'Lax';
+}
+
+/**
+ * Cookie attrs for credentialed SPA → API.
+ *
+ * - Same-site (e.g. localhost:3000 → localhost:8787): Lax, Secure only on HTTPS.
+ * - Cross-site HTTPS (localhost → workers.dev): SameSite=None; Secure; Partitioned (CHIPS).
+ * - Cross-site HTTP (localhost → 127.0.0.1): cannot set SameSite=None without Secure, and
+ *   Secure cookies are rejected over HTTP — use Lax and prefer matching hosts in .env.
+ */
+function sessionCookieOptions(request: Request): {
+  sameSite: 'Lax' | 'None';
+  secure: boolean;
+  partitioned: boolean;
+} {
+  const https = isSecureRequest(request);
+  const cross = isCrossOriginRequest(request);
+  if (cross && https) {
+    return { sameSite: 'None', secure: true, partitioned: true };
+  }
+  return { sameSite: 'Lax', secure: https, partitioned: false };
 }
 
 async function createSessionCookie(
@@ -89,13 +106,13 @@ async function createSessionCookie(
     tokenHash,
     expiresAt: expires,
   });
-  const sameSite = cookieSameSite(request);
-  const secure = isSecureRequest(request) || sameSite === 'None';
+  const { sameSite, secure, partitioned } = sessionCookieOptions(request);
   return setCookie(SESSION_COOKIE, token, {
     maxAge: SESSION_TTL_SECONDS,
     httpOnly: true,
     secure,
     sameSite,
+    partitioned,
     path: '/',
   });
 }
@@ -278,11 +295,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const auth = await authenticate(env, request);
     if (auth) await deleteSession(env, auth.sessionId);
     const res = json({ ok: true });
-    const sameSite = cookieSameSite(request);
-    res.headers.append(
-      'Set-Cookie',
-      clearCookie(SESSION_COOKIE, isSecureRequest(request) || sameSite === 'None', sameSite)
-    );
+    const opts = sessionCookieOptions(request);
+    res.headers.append('Set-Cookie', clearCookie(SESSION_COOKIE, opts));
     return res;
   }
 
@@ -490,12 +504,16 @@ async function handle(request: Request, env: Env): Promise<Response> {
       return error('Expected { profile } with diet, allergies, pantry, budget, etc.');
     }
     try {
-      const result = await generateMealsWithWorkersAI(env, prefs);
+      // Hard wall-clock budget so the SPA can fail-fast to the on-device planner.
+      const result = await generateMealsWithWorkersAI(env, prefs, {
+        overallTimeoutMs: 12_000,
+      });
       return json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Meal generation failed';
       console.error('meals/generate failed', err);
-      return error(message, 502);
+      const timedOut = /timed? ?out|abort/i.test(message);
+      return error(message, timedOut ? 504 : 502);
     }
   }
 

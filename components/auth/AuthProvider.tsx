@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -17,6 +18,7 @@ import { getMsalInstance } from '@/lib/auth/msalClient';
 import type { AuthAccount } from '@/lib/auth/types';
 
 interface AuthContextValue {
+  /** True only after MSAL init + Worker session hydrate (and any pending token exchange). */
   ready: boolean;
   configured: boolean;
   account: AuthAccount | null;
@@ -29,19 +31,23 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 /**
  * Initializes MSAL and completes Worker session exchange after a redirect-based Microsoft login.
  * Popup SSO uses loginPopup + `/redirect` bridge; this provider must not run on `/redirect`.
+ *
+ * Ready is gated on AppProvider authStatus so UI doesn't flicker signed-in/out across routes.
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const configured = isMicrosoftAuthConfigured();
-  const { hydrated, session, applyAuthResult } = useApp();
-  const [ready, setReady] = useState(!configured);
+  const { authStatus, session, applyAuthResult } = useApp();
+  const [msalReady, setMsalReady] = useState(!configured);
   const [account, setAccount] = useState<AuthAccount | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingIdToken, setPendingIdToken] = useState<string | null>(null);
+  const [exchanging, setExchanging] = useState(false);
+  const exchangeStarted = useRef(false);
 
-  // Process MSAL redirect response immediately (do not wait for Worker hydrate).
+  // Process MSAL redirect response once (do not wait for Worker hydrate).
   useEffect(() => {
     if (!configured) {
-      setReady(true);
+      setMsalReady(true);
       return;
     }
 
@@ -65,7 +71,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setPendingIdToken(result.idToken);
         } else {
           const msal = getMsalInstance();
-          const active = result?.account ?? msal.getActiveAccount() ?? msal.getAllAccounts()[0] ?? null;
+          const active =
+            result?.account ?? msal.getActiveAccount() ?? msal.getAllAccounts()[0] ?? null;
           if (active) {
             msal.setActiveAccount(active);
             setAccount({
@@ -80,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } finally {
         if (!cancelled) {
-          setReady(true);
+          setMsalReady(true);
         }
       }
     })();
@@ -90,19 +97,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [configured]);
 
-  // Exchange redirect ID token for Worker session once hydrate knows we have no cookie yet.
+  // Exchange redirect ID token for Worker session once hydrate knows cookie state.
   useEffect(() => {
-    if (!pendingIdToken || !hydrated) return;
-    if (session) {
+    if (!pendingIdToken) return;
+    if (authStatus === 'loading') return;
+
+    if (session || authStatus === 'authenticated') {
       setPendingIdToken(null);
+      setExchanging(false);
+      exchangeStarted.current = false;
       return;
     }
+
+    if (exchangeStarted.current) return;
+    exchangeStarted.current = true;
+    setExchanging(true);
 
     let cancelled = false;
     void (async () => {
       const auth = await completeMicrosoftAuth(pendingIdToken);
       if (cancelled) return;
       setPendingIdToken(null);
+      setExchanging(false);
       if (auth.ok) {
         applyAuthResult(auth);
       } else {
@@ -113,9 +129,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [pendingIdToken, hydrated, session, applyAuthResult]);
+  }, [pendingIdToken, authStatus, session, applyAuthResult]);
 
   const clearError = useCallback(() => setError(null), []);
+
+  const ready = msalReady && authStatus !== 'loading' && !exchanging && !pendingIdToken;
 
   const value = useMemo(
     () => ({

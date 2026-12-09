@@ -8,7 +8,7 @@ import {
   type RawGeneratedIngredient,
   type RawGeneratedRecipe,
 } from '@/lib/ai/normalizeGenerated';
-import { apiGenerateMeals } from '@/lib/api';
+import { AI_MEALS_CLIENT_TIMEOUT_MS, apiGenerateMeals } from '@/lib/api';
 import { registerIngredients, registerRecipes } from '@/lib/catalog';
 import { ensureRecipeMacros, sanitizeProfileTargets } from '@/lib/nutrition';
 import type { Ingredient, Recipe, UserProfile } from '@/types';
@@ -19,6 +19,8 @@ export interface AiMealPoolResult {
   source: 'workers-ai' | 'generative-planner' | 'tiny-static-fallback';
   log: string[];
 }
+
+export type AiMealProgress = (message: string) => void;
 
 function prefsPayload(profile: UserProfile) {
   const nameById = new Map(
@@ -51,48 +53,12 @@ function prefsPayload(profile: UserProfile) {
   };
 }
 
-/**
- * Primary: Cloudflare Worker `/meals/generate` (Workers AI, free Neurons).
- * Fallback: deterministic generative planner (no static recipe DB).
- * Last resort: tiny static slice if generation fails mid-flow.
- */
-export async function fetchAiMealPool(profile: UserProfile): Promise<AiMealPoolResult> {
-  const log: string[] = [];
-  profile = sanitizeProfileTargets(profile);
-  log.push('AI meal path: sending full preferences to Worker (Workers AI free tier)…');
-  log.push(
-    `Using daily targets ${profile.dailyTargets.calories} kcal / ${profile.dailyTargets.protein}g protein.`
-  );
-
-  const remote = await apiGenerateMeals(prefsPayload(profile));
-  if (remote.ok && remote.data.recipes?.length) {
-    const rawRecipes = remote.data.recipes as RawGeneratedRecipe[];
-    const rawIngredients = (remote.data.ingredients ?? []) as RawGeneratedIngredient[];
-    const ingredients = normalizeGeneratedIngredients(rawIngredients, rawRecipes);
-    registerIngredients(ingredients);
-    const recipes = normalizeGeneratedRecipes(rawRecipes).map((r) => ensureRecipeMacros(r));
-    if (recipes.length >= 4) {
-      registerRecipes(recipes);
-      log.push(...(remote.data.log ?? []));
-      if (remote.data.model) log.push(`Workers AI model: ${remote.data.model}`);
-      log.push(`Using ${recipes.length} Workers AI recipes (source=${remote.data.source}).`);
-      return {
-        recipes,
-        ingredients,
-        source: 'workers-ai',
-        log,
-      };
-    }
-    log.push(
-      `Workers AI response too small after normalize (${recipes.length}) — trying generative planner.`
-    );
-  } else {
-    const detail = remote.ok
-      ? 'empty recipe list'
-      : `HTTP ${remote.status}: ${remote.error}`;
-    log.push(`Workers AI unavailable (${detail}) — using generative planner.`);
-  }
-
+function useGenerativePlanner(
+  profile: UserProfile,
+  log: string[],
+  reason: string
+): AiMealPoolResult {
+  log.push(reason);
   const planned = generateRecipesFromPreferences(profile);
   log.push(...planned.log);
   if (planned.recipes.length >= 4) {
@@ -116,4 +82,69 @@ export async function fetchAiMealPool(profile: UserProfile): Promise<AiMealPoolR
     source: 'tiny-static-fallback',
     log,
   };
+}
+
+/**
+ * Primary: Cloudflare Worker `/meals/generate` (Workers AI, free Neurons).
+ * Fail-fast (~14s client timeout) → deterministic generative planner.
+ * Last resort: tiny static slice if generation fails mid-flow.
+ */
+export async function fetchAiMealPool(
+  profile: UserProfile,
+  options: { onProgress?: AiMealProgress; signal?: AbortSignal } = {}
+): Promise<AiMealPoolResult> {
+  const log: string[] = [];
+  const onProgress = options.onProgress;
+  profile = sanitizeProfileTargets(profile);
+  log.push('AI meal path: sending full preferences to Worker (Workers AI free tier)…');
+  log.push(
+    `Using daily targets ${profile.dailyTargets.calories} kcal / ${profile.dailyTargets.protein}g protein.`
+  );
+  onProgress?.(
+    `Asking free Workers AI (up to ${Math.round(AI_MEALS_CLIENT_TIMEOUT_MS / 1000)}s, then on-device planner)…`
+  );
+
+  const remote = await apiGenerateMeals(prefsPayload(profile), {
+    timeoutMs: AI_MEALS_CLIENT_TIMEOUT_MS,
+    signal: options.signal,
+  });
+
+  if (remote.ok && remote.data.recipes?.length) {
+    const rawRecipes = remote.data.recipes as RawGeneratedRecipe[];
+    const rawIngredients = (remote.data.ingredients ?? []) as RawGeneratedIngredient[];
+    const ingredients = normalizeGeneratedIngredients(rawIngredients, rawRecipes);
+    registerIngredients(ingredients);
+    const recipes = normalizeGeneratedRecipes(rawRecipes).map((r) => ensureRecipeMacros(r));
+    if (recipes.length >= 4) {
+      registerRecipes(recipes);
+      log.push(...(remote.data.log ?? []));
+      if (remote.data.model) log.push(`Workers AI model: ${remote.data.model}`);
+      log.push(`Using ${recipes.length} Workers AI recipes (source=${remote.data.source}).`);
+      onProgress?.('Workers AI recipes ready — scoring your plan…');
+      return {
+        recipes,
+        ingredients,
+        source: 'workers-ai',
+        log,
+      };
+    }
+    onProgress?.('Workers AI response too small — switching to on-device planner…');
+    return useGenerativePlanner(
+      profile,
+      log,
+      `Workers AI response too small after normalize (${recipes.length}) — using generative planner.`
+    );
+  }
+
+  const detail = remote.ok
+    ? 'empty recipe list'
+    : remote.status === 408
+      ? `timed out (${remote.error})`
+      : `HTTP ${remote.status}: ${remote.error}`;
+  onProgress?.('Workers AI unavailable or slow — building with on-device planner…');
+  return useGenerativePlanner(
+    profile,
+    log,
+    `Workers AI unavailable (${detail}) — using generative planner.`
+  );
 }

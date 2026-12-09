@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { AuthGate } from '@/components/auth/AuthGate';
 import { Button, Input, MicroLabel } from '@/components/ui';
 import { useApp } from '@/context/AppContext';
+import { nextPathAfterAuth, SIGN_IN_PATH } from '@/lib/auth/routing';
 import {
   formatCardExpiry,
   formatCardNumber,
@@ -24,11 +25,13 @@ function TrialForm() {
 
   useEffect(() => {
     if (!trialCardVerified) return;
-    if (onboardingComplete || dayPlans.length > 0) {
-      router.replace('/dashboard');
-      return;
-    }
-    router.replace('/onboarding');
+    router.replace(
+      nextPathAfterAuth({
+        trialCardVerified,
+        onboardingComplete,
+        dayPlansLength: dayPlans.length,
+      })
+    );
   }, [trialCardVerified, onboardingComplete, dayPlans.length, router]);
 
   async function onSubmit(e: FormEvent) {
@@ -52,7 +55,7 @@ function TrialForm() {
           <button
             type="button"
             onClick={() => {
-              void signOut().then(() => router.push('/signin'));
+                void signOut().then(() => router.push(SIGN_IN_PATH));
             }}
             className="text-xs text-zinc-500 hover:text-zinc-900"
           >

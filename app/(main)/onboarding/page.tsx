@@ -10,6 +10,7 @@ import { Button, Input, MicroLabel, ModalShell, Segmented } from '@/components/u
 import { INGREDIENTS } from '@/data/ingredients';
 import { registerIngredients } from '@/lib/catalog';
 import { useApp } from '@/context/AppContext';
+import { SIGN_IN_PATH } from '@/lib/auth/routing';
 import { cn } from '@/lib/cn';
 import { calcDailyTargetsFromStats, sanitizeDailyTargets } from '@/lib/nutrition';
 import type {
@@ -172,23 +173,18 @@ function OnboardingFlow() {
     const profile = buildProfile();
     setProfile(profile);
     setLogOpen(true);
-    setLogProgress(0);
-    const lines = [
-      'Reading your preferences (diet, allergies, pantry, budget)…',
-      'Asking free Workers AI for a fresh recipe set…',
-      'Falling back to on-device generative planner if the Worker is offline…',
-      'Scoring pantry match, leftovers, and daily targets…',
-      'Building grocery list + batch-prep timeline…',
-    ];
-    setLogLines([]);
-    for (let i = 0; i < lines.length; i++) {
-      await new Promise((r) => setTimeout(r, 200));
-      setLogLines((prev) => [...prev, lines[i]]);
-      setLogProgress(((i + 1) / lines.length) * 70);
-    }
-    const engineLog = await generatePlan(profile);
+    setLogProgress(8);
+    setLogLines(['Reading your preferences (diet, allergies, pantry, budget)…']);
+
+    const engineLog = await generatePlan(profile, {
+      onProgress: (message) => {
+        setLogLines((prev) => (prev[prev.length - 1] === message ? prev : [...prev, message]));
+        setLogProgress((p) => Math.min(90, p + 18));
+      },
+    });
+
     setLogProgress(100);
-    setLogLines((prev) => [...prev, ...engineLog.slice(0, 8), 'Done. Opening your plan…']);
+    setLogLines((prev) => [...prev, ...engineLog.slice(0, 6), 'Done. Opening your plan…']);
     await new Promise((r) => setTimeout(r, 450));
     router.push('/dashboard');
   }
@@ -205,7 +201,7 @@ function OnboardingFlow() {
             <button
               type="button"
               onClick={() => {
-                void signOut().then(() => router.push('/signin'));
+                void signOut().then(() => router.push(SIGN_IN_PATH));
               }}
               className="text-xs text-zinc-500 hover:text-zinc-900"
             >

@@ -59,15 +59,17 @@ This uses Wrangler’s **local** D1 binding — no Cloudflare login required.
 ### 4. Start API + app
 
 ```bash
-# terminal A — Worker on http://127.0.0.1:8787
+# terminal A — Worker on http://localhost:8787
 npm run api:dev
 
 # terminal B — Next.js
-cp .env.example .env.local   # sets NEXT_PUBLIC_API_URL=http://127.0.0.1:8787
+cp .env.example .env.local   # sets NEXT_PUBLIC_API_URL=http://localhost:8787
 npm run dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000).
+
+**Session cookies:** keep the SPA host and `NEXT_PUBLIC_API_URL` on the same site locally (`localhost` with `localhost`, not `localhost` → `127.0.0.1`). Cross-site HTTPS (e.g. localhost → `*.workers.dev`) uses `SameSite=None; Secure; Partitioned`.
 
 New signups get an **empty meal plan** until onboarding runs **Generate plan**. Trial card state, profile, pantry, and plans persist in D1 (not `localStorage`).
 
@@ -169,10 +171,10 @@ Local `npm run api:dev` uses the same binding (requires Wrangler login for real 
 
 1. **Workers AI access** — Cloudflare Dashboard → **AI** → **Workers AI**. Accept terms / enable Workers AI on the account if prompted. Free plan includes **10,000 Neurons/day**.
 2. **Confirm binding** — after `wrangler deploy`, open the `pantrypilot-api` Worker → **Settings** → **Bindings** and verify `AI` is listed.
-3. **CORS for your frontend** — set `vars.CORS_ORIGIN` in `workers/wrangler.jsonc` to your real frontend origin(s), comma-separated (e.g. `http://localhost:3000,https://your-app.example.com`), then redeploy. Credentialed browser calls fail without a matching origin.
-4. **Frontend API URL** — set `NEXT_PUBLIC_API_URL` to `https://pantrypilot-api.<subdomain>.workers.dev` and rebuild the Next app.
-5. **Smoke check** — `GET /health` should return `{ "aiBinding": true, "aiModel": "@cf/zai-org/glm-4.7-flash", ... }`. After signup, **Build my meal plan** should show *Plan built with Workers AI (Cloudflare free Neurons)*, not the on-device fallback.
-6. **If still falling back** — Dashboard → Workers AI → usage/errors (neuron quota, 429, model 403 paid-only). Browser Network tab: `POST /meals/generate` should be `200` with `source: "workers-ai"`.
+3. **CORS for your frontend** — set `vars.CORS_ORIGIN` in `workers/wrangler.jsonc` to your real frontend origin(s), comma-separated (e.g. `http://localhost:3000,https://your-app.example.com`), then redeploy. The Worker always allows `http://localhost:3000` and `http://127.0.0.1:3000`. Credentialed browser calls fail without a matching origin.
+4. **Frontend API URL** — set `NEXT_PUBLIC_API_URL` to `https://pantrypilot-api.<subdomain>.workers.dev` and rebuild the Next app. Session cookie is `SameSite=None; Secure; Partitioned` for that cross-site setup.
+5. **Smoke check** — `GET /health` should return `{ "aiBinding": true, "aiModel": "@cf/zai-org/glm-4.7-flash", ... }`. After signup, **Build my meal plan** should finish within ~15s (Workers AI or on-device fallback) — it must not hang on “Asking free Workers AI…”.
+6. **If still falling back** — Dashboard → Workers AI → usage/errors (neuron quota, 429, model 403 paid-only). Browser Network tab: `POST /meals/generate` should be `200` with `source: "workers-ai"`, or `504`/`408` then the on-device planner.
 
 ## Microsoft sign-in (alongside email/password)
 
