@@ -25,6 +25,7 @@ export function emptyState(): AppPersistedState {
     customGroceryItems: [],
     subscription: { ...DEFAULT_SUBSCRIPTION },
     onboardingComplete: false,
+    trialCardVerified: false,
   };
 }
 
@@ -41,6 +42,7 @@ export function loadState(): AppPersistedState {
       ...emptyState(),
       ...parsed,
       subscription: { ...DEFAULT_SUBSCRIPTION, ...parsed.subscription },
+      trialCardVerified: Boolean(parsed.trialCardVerified),
     };
   } catch {
     return emptyState();

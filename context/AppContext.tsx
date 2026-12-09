@@ -17,6 +17,15 @@ import {
   generateMealPlan,
 } from '@/lib/mealEngine';
 import {
+  clearSession,
+  loadSession,
+  signIn as authSignIn,
+  signOut as authSignOut,
+  signUp as authSignUp,
+  type AuthResult,
+  type AuthSession,
+} from '@/lib/auth';
+import {
   DEMO_PERSONAS,
   applyTrialDay,
   emptyState,
@@ -39,6 +48,7 @@ import type {
 
 interface AppContextValue {
   hydrated: boolean;
+  session: AuthSession | null;
   profile: UserProfile | null;
   dayPlans: DayPlan[];
   grocery: ConsolidatedGroceryItem[];
@@ -47,6 +57,7 @@ interface AppContextValue {
   customGroceryItems: CustomGroceryItem[];
   subscription: SubscriptionState;
   onboardingComplete: boolean;
+  trialCardVerified: boolean;
   calculationLog: string[];
   weeklyCostUSD: number;
   wasteEfficiencyPct: number;
@@ -63,6 +74,10 @@ interface AppContextValue {
   loadDemo: (persona?: DemoPersonaId) => void;
   simulateTrialDay: (day: 1 | 28 | 31) => void;
   activatePro: (plan: 'monthly' | 'annual') => void;
+  startFreeTrial: () => void;
+  signUp: (input: { name: string; email: string; password: string }) => AuthResult;
+  signIn: (input: { email: string; password: string }) => AuthResult;
+  signOut: () => void;
   resetAll: () => void;
   setOnboardingComplete: (v: boolean) => void;
   locked: boolean;
@@ -93,12 +108,14 @@ function recomputeDerived(
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
+  const [session, setSession] = useState<AuthSession | null>(null);
   const [state, setState] = useState<AppPersistedState>(emptyState);
   const [calculationLog, setCalculationLog] = useState<string[]>([]);
   const [batchCompleted, setBatchCompleted] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     setState(loadState());
+    setSession(loadSession());
     setHydrated(true);
   }, []);
 
@@ -153,9 +170,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [state.profile]
   );
 
-  const setProfile = useCallback((p: UserProfile) => {
-    persist({ profile: p });
-  }, [persist]);
+  const setProfile = useCallback(
+    (p: UserProfile) => {
+      persist({ profile: p });
+    },
+    [persist]
+  );
 
   const updateMealSlot = useCallback(
     (slotId: string, patch: Partial<MealSlot>) => {
@@ -187,31 +207,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const markHaveThis = useCallback((ingredientId: string) => {
-    setState((prev) => {
-      if (!prev.profile) return prev;
-      const item = derived.grocery.find((g) => g.ingredientId === ingredientId);
-      if (!item) return prev;
-      const pantry = [...prev.profile.pantryInventory];
-      const idx = pantry.findIndex((p) => p.ingredientId === ingredientId);
-      if (idx >= 0) {
-        pantry[idx] = {
-          ...pantry[idx],
-          quantity: pantry[idx].quantity + item.netToBuy,
+  const markHaveThis = useCallback(
+    (ingredientId: string) => {
+      setState((prev) => {
+        if (!prev.profile) return prev;
+        const item = derived.grocery.find((g) => g.ingredientId === ingredientId);
+        if (!item) return prev;
+        const pantry = [...prev.profile.pantryInventory];
+        const idx = pantry.findIndex((p) => p.ingredientId === ingredientId);
+        if (idx >= 0) {
+          pantry[idx] = {
+            ...pantry[idx],
+            quantity: pantry[idx].quantity + item.netToBuy,
+          };
+        } else {
+          pantry.push({
+            ingredientId,
+            quantity: item.totalNeeded,
+            unit: item.unit,
+          });
+        }
+        return {
+          ...prev,
+          profile: { ...prev.profile, pantryInventory: pantry },
         };
-      } else {
-        pantry.push({
-          ingredientId,
-          quantity: item.totalNeeded,
-          unit: item.unit,
-        });
-      }
-      return {
-        ...prev,
-        profile: { ...prev.profile, pantryInventory: pantry },
-      };
-    });
-  }, [derived.grocery]);
+      });
+    },
+    [derived.grocery]
+  );
 
   const addCustomGrocery = useCallback((name: string, price: number) => {
     const id = `custom-${Date.now()}`;
@@ -272,28 +295,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const loadDemo = useCallback(
-    (persona: DemoPersonaId = 'gym-bro') => {
-      const demo = DEMO_PERSONAS[persona];
-      const log = generateMealPlan(demo.profile);
-      setCalculationLog(log.calculationLog);
-      setBatchCompleted(new Set());
-      setState({
-        ...emptyState(),
-        profile: demo.profile,
-        dayPlans: log.dayPlans,
-        onboardingComplete: true,
-        demoPersona: persona,
-        subscription: {
-          ...emptyState().subscription,
-          mealsPlanned: log.dayPlans.reduce((s, d) => s + d.meals.length, 0),
-          grocerySavedUSD: log.grocery.reduce((s, g) => s + g.moneySavedUSD, 0),
-          wastePreventedLbs: estimateWastePreventedLbs(log.grocery),
-        },
-      });
-    },
-    []
-  );
+  const loadDemo = useCallback((persona: DemoPersonaId = 'gym-bro') => {
+    const demo = DEMO_PERSONAS[persona];
+    const log = generateMealPlan(demo.profile);
+    setCalculationLog(log.calculationLog);
+    setBatchCompleted(new Set());
+    setState({
+      ...emptyState(),
+      profile: demo.profile,
+      dayPlans: log.dayPlans,
+      onboardingComplete: true,
+      trialCardVerified: true,
+      demoPersona: persona,
+      subscription: {
+        ...emptyState().subscription,
+        mealsPlanned: log.dayPlans.reduce((s, d) => s + d.meals.length, 0),
+        grocerySavedUSD: log.grocery.reduce((s, g) => s + g.moneySavedUSD, 0),
+        wastePreventedLbs: estimateWastePreventedLbs(log.grocery),
+      },
+    });
+  }, []);
 
   const simulateTrialDay = useCallback((day: 1 | 28 | 31) => {
     setState((prev) => ({
@@ -314,18 +335,56 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
+  const startFreeTrial = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      trialCardVerified: true,
+      subscription: {
+        ...prev.subscription,
+        tier: 'TRIAL',
+        trialDaysRemaining: 30,
+      },
+    }));
+  }, []);
+
+  const signUp = useCallback(
+    (input: { name: string; email: string; password: string }): AuthResult => {
+      const result = authSignUp(input);
+      if (result.ok) setSession(result.session);
+      return result;
+    },
+    []
+  );
+
+  const signIn = useCallback((input: { email: string; password: string }): AuthResult => {
+    const result = authSignIn(input);
+    if (result.ok) setSession(result.session);
+    return result;
+  }, []);
+
+  const signOut = useCallback(() => {
+    authSignOut();
+    setSession(null);
+  }, []);
+
   const resetAll = useCallback(() => {
     setBatchCompleted(new Set());
     setCalculationLog([]);
+    clearSession();
+    setSession(null);
     setState(resetStorage());
   }, []);
 
-  const setOnboardingComplete = useCallback((v: boolean) => {
-    persist({ onboardingComplete: v });
-  }, [persist]);
+  const setOnboardingComplete = useCallback(
+    (v: boolean) => {
+      persist({ onboardingComplete: v });
+    },
+    [persist]
+  );
 
   const value: AppContextValue = {
     hydrated,
+    session,
     profile: state.profile,
     dayPlans: state.dayPlans,
     grocery: derived.grocery,
@@ -334,6 +393,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     customGroceryItems: state.customGroceryItems,
     subscription: state.subscription,
     onboardingComplete: state.onboardingComplete,
+    trialCardVerified: state.trialCardVerified,
     calculationLog,
     weeklyCostUSD: derived.weeklyCostUSD,
     wasteEfficiencyPct: derived.wasteEfficiencyPct,
@@ -350,6 +410,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     loadDemo,
     simulateTrialDay,
     activatePro,
+    startFreeTrial,
+    signUp,
+    signIn,
+    signOut,
     resetAll,
     setOnboardingComplete,
     locked: state.subscription.tier === 'EXPIRED',

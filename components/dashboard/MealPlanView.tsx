@@ -38,7 +38,11 @@ export function MealPlanView() {
   }, [day]);
 
   if (!profile || !dayPlans.length) {
-    return <p className="text-sm text-zinc-500">Generate a plan from onboarding or load a demo.</p>;
+    return (
+      <p className="text-sm text-zinc-500">
+        Finish setup to build your meal plan, or use Dev Controls to load a persona for internal demos.
+      </p>
+    );
   }
 
   const targets = profile.dailyTargets;

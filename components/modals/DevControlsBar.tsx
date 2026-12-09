@@ -17,7 +17,7 @@ export function DevControlsBar() {
         className="ml-auto flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-700 shadow-xs"
       >
         <Wrench className="h-4 w-4" strokeWidth={1.5} />
-        Demo controls
+        Dev Controls
         <ChevronUp
           className={`h-4 w-4 transition-transform duration-150 ${open ? '' : 'rotate-180'}`}
           strokeWidth={1.5}

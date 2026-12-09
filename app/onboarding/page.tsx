@@ -1,11 +1,12 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { AuthGate } from '@/components/auth/AuthGate';
+import { Button, Input, MicroLabel, ModalShell, Segmented } from '@/components/ui';
 import { INGREDIENTS } from '@/data/ingredients';
 import { useApp } from '@/context/AppContext';
-import { Button, Input, MicroLabel, ModalShell, Segmented } from '@/components/ui';
 import type {
   CookingStyle,
   DaysToPrep,
@@ -17,14 +18,22 @@ import type {
 } from '@/types';
 
 const EQUIPMENT = ['Air Fryer', 'Instant Pot', 'Oven', 'Stovetop', 'Blender', 'Sheet Pan', 'Skillet'];
-const DIETS = ['vegetarian', 'vegan', 'gluten-free', 'dairy-free', 'nut-free', 'high-protein'];
+const DIETS = [
+  { id: 'vegetarian', label: 'Vegetarian' },
+  { id: 'vegan', label: 'Vegan' },
+  { id: 'gluten-free', label: 'Gluten-free' },
+  { id: 'dairy-free', label: 'Dairy-free' },
+  { id: 'nut-free', label: 'Nut-free' },
+  { id: 'high-protein', label: 'Higher protein' },
+];
 
-function calcMacros(weightLbs: number, activity: number, goal: Goal) {
-  const tdee = weightLbs * 10 * activity;
-  let calories = tdee;
-  if (goal === 'cut') calories = tdee * 0.8;
-  if (goal === 'bulk') calories = tdee * 1.12;
-  if (goal === 'budget-saver') calories = tdee * 0.95;
+function calcDailyTargets(weightLbs: number, activity: number, goal: Goal) {
+  // Simple estimate of daily calorie need from weight × activity.
+  const maintenance = weightLbs * 10 * activity;
+  let calories = maintenance;
+  if (goal === 'cut') calories = maintenance * 0.8;
+  if (goal === 'bulk') calories = maintenance * 1.12;
+  if (goal === 'budget-saver') calories = maintenance * 0.95;
   const protein = Math.round(weightLbs * (goal === 'bulk' ? 1.0 : 0.9));
   const fat = Math.round((calories * 0.25) / 9);
   const carbs = Math.round((calories - protein * 4 - fat * 9) / 4);
@@ -36,9 +45,9 @@ function calcMacros(weightLbs: number, activity: number, goal: Goal) {
   };
 }
 
-export default function OnboardingPage() {
+function OnboardingFlow() {
   const router = useRouter();
-  const { generatePlan, setProfile } = useApp();
+  const { generatePlan, setProfile, session, signOut } = useApp();
   const [step, setStep] = useState(1);
   const [pantry, setPantry] = useState<PantryItem[]>([]);
   const [search, setSearch] = useState('');
@@ -59,7 +68,7 @@ export default function OnboardingPage() {
   const [logProgress, setLogProgress] = useState(0);
 
   const targets = useMemo(
-    () => (macroMode === 'auto' ? calcMacros(weight, activity, goal) : manual),
+    () => (macroMode === 'auto' ? calcDailyTargets(weight, activity, goal) : manual),
     [macroMode, weight, activity, goal, manual]
   );
 
@@ -107,7 +116,7 @@ export default function OnboardingPage() {
       weeklyBudgetUSD: budget,
       pantryInventory: pantry,
       cookingStyle: style,
-      displayName: 'You',
+      displayName: session?.name || 'You',
     };
   }
 
@@ -117,11 +126,11 @@ export default function OnboardingPage() {
     setLogOpen(true);
     setLogProgress(0);
     const lines = [
-      'Normalizing pantry units…',
-      'Filtering 24 recipes by diet & equipment…',
-      'Scoring pantry match / synergy / macros…',
-      'Aggregating grocery list…',
-      'Building batch timeline…',
+      'Checking what you already have…',
+      'Filtering recipes for your diet and kitchen tools…',
+      'Picking meals that use leftovers and hit your calorie/protein goals…',
+      'Building one combined grocery list…',
+      'Ordering cook-once steps so you spend less time cooking…',
     ];
     setLogLines([]);
     for (let i = 0; i < lines.length; i++) {
@@ -130,7 +139,7 @@ export default function OnboardingPage() {
       setLogProgress(((i + 1) / lines.length) * 100);
     }
     const engineLog = generatePlan(profile);
-    setLogLines((prev) => [...prev, ...engineLog.slice(0, 6), 'Done. Opening dashboard…']);
+    setLogLines((prev) => [...prev, ...engineLog.slice(0, 6), 'Done. Opening your plan…']);
     await new Promise((r) => setTimeout(r, 500));
     router.push('/dashboard');
   }
@@ -142,7 +151,19 @@ export default function OnboardingPage() {
           <Link href="/" className="font-display font-semibold tracking-tight">
             PantryPilot
           </Link>
-          <span className="font-mono text-xs tabular-nums text-zinc-500">Step {step} / 4</span>
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-xs tabular-nums text-zinc-500">Step {step} / 4</span>
+            <button
+              type="button"
+              onClick={() => {
+                signOut();
+                router.push('/signin');
+              }}
+              className="text-xs text-zinc-500 hover:text-zinc-900"
+            >
+              Sign out
+            </button>
+          </div>
         </div>
         <div className="mx-auto max-w-2xl px-4 pb-3">
           <div className="h-1 overflow-hidden rounded-full bg-zinc-100">
@@ -158,10 +179,11 @@ export default function OnboardingPage() {
         {step === 1 && (
           <section className="animate-fade-up">
             <h1 className="font-display text-3xl font-semibold tracking-tight">
-              Fridge & pantry audit
+              What&apos;s already in your fridge?
             </h1>
             <p className="mt-2 text-sm text-zinc-600">
-              Add what you already own. Tag items expiring soon so the engine uses them first.
+              Add food you already have. Mark anything that will spoil soon so we use it first and
+              cut waste.
             </p>
             <Input
               className="mt-4"
@@ -238,7 +260,7 @@ export default function OnboardingPage() {
                           : 'rounded border border-zinc-200 px-2 py-1 text-[11px] text-zinc-600'
                       }
                     >
-                      Expiring &lt; 3d
+                      Spoils soon
                     </button>
                   </li>
                 );
@@ -250,15 +272,19 @@ export default function OnboardingPage() {
         {step === 2 && (
           <section className="animate-fade-up">
             <h1 className="font-display text-3xl font-semibold tracking-tight">
-              Biometrics & macros
+              Your daily food targets
             </h1>
+            <p className="mt-2 text-sm text-zinc-600">
+              We&apos;ll size meals around calories and protein. Estimate from your weight, or enter
+              numbers yourself.
+            </p>
             <div className="mt-4">
               <Segmented
                 value={macroMode}
                 onChange={setMacroMode}
                 options={[
-                  { value: 'auto', label: 'TDEE calculator' },
-                  { value: 'manual', label: 'Manual entry' },
+                  { value: 'auto', label: 'Estimate for me' },
+                  { value: 'manual', label: 'Enter my own' },
                 ]}
               />
             </div>
@@ -274,7 +300,10 @@ export default function OnboardingPage() {
                   />
                 </label>
                 <label className="block text-sm">
-                  Activity multiplier
+                  How active are you?
+                  <span className="mt-1 block text-xs text-zinc-500">
+                    1.2 desk job · 1.4 light activity · 1.6 workouts most days · 1.8 very active
+                  </span>
                   <Input
                     type="number"
                     step="0.1"
@@ -290,10 +319,10 @@ export default function OnboardingPage() {
                       value={goal}
                       onChange={setGoal}
                       options={[
-                        { value: 'cut', label: 'Cut' },
-                        { value: 'recomp', label: 'Recomp' },
-                        { value: 'bulk', label: 'Bulk' },
-                        { value: 'budget-saver', label: 'Budget' },
+                        { value: 'cut', label: 'Lose weight' },
+                        { value: 'recomp', label: 'Stay steady' },
+                        { value: 'bulk', label: 'Build muscle' },
+                        { value: 'budget-saver', label: 'Save money' },
                       ]}
                     />
                   </div>
@@ -301,9 +330,16 @@ export default function OnboardingPage() {
               </div>
             ) : (
               <div className="mt-6 grid grid-cols-2 gap-3">
-                {(['calories', 'protein', 'carbs', 'fat'] as const).map((k) => (
-                  <label key={k} className="block text-sm capitalize">
-                    {k}
+                {(
+                  [
+                    ['calories', 'Calories'],
+                    ['protein', 'Protein (g)'],
+                    ['carbs', 'Carbs (g)'],
+                    ['fat', 'Fat (g)'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <label key={k} className="block text-sm">
+                    {label}
                     <Input
                       type="number"
                       className="mt-1 font-mono tabular-nums"
@@ -319,10 +355,17 @@ export default function OnboardingPage() {
             <div className="mt-6 rounded-xl border border-zinc-200 bg-white p-4">
               <MicroLabel>Daily targets</MicroLabel>
               <div className="mt-2 grid grid-cols-4 gap-2 text-center">
-                {Object.entries(targets).map(([k, v]) => (
+                {(
+                  [
+                    ['calories', 'Calories'],
+                    ['protein', 'Protein'],
+                    ['carbs', 'Carbs'],
+                    ['fat', 'Fat'],
+                  ] as const
+                ).map(([k, label]) => (
                   <div key={k}>
-                    <div className="text-[11px] uppercase tracking-wider text-zinc-500">{k}</div>
-                    <div className="font-mono text-lg tabular-nums">{v}</div>
+                    <div className="text-[11px] uppercase tracking-wider text-zinc-500">{label}</div>
+                    <div className="font-mono text-lg tabular-nums">{targets[k]}</div>
                   </div>
                 ))}
               </div>
@@ -333,33 +376,36 @@ export default function OnboardingPage() {
         {step === 3 && (
           <section className="animate-fade-up">
             <h1 className="font-display text-3xl font-semibold tracking-tight">
-              Kitchen constraints
+              How you like to cook
             </h1>
+            <p className="mt-2 text-sm text-zinc-600">
+              Tell us about diet preferences, foods to skip, and what appliances you have.
+            </p>
             <div className="mt-6">
-              <MicroLabel>Dietary</MicroLabel>
+              <MicroLabel>Diet preferences</MicroLabel>
               <div className="mt-2 flex flex-wrap gap-2">
                 {DIETS.map((d) => (
                   <button
-                    key={d}
+                    key={d.id}
                     type="button"
                     onClick={() =>
                       setDiets((prev) =>
-                        prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d]
+                        prev.includes(d.id) ? prev.filter((x) => x !== d.id) : [...prev, d.id]
                       )
                     }
                     className={
-                      diets.includes(d)
+                      diets.includes(d.id)
                         ? 'rounded-lg border border-emerald-800 bg-emerald-800 px-3 py-1.5 text-xs text-white'
                         : 'rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs'
                     }
                   >
-                    {d}
+                    {d.label}
                   </button>
                 ))}
               </div>
             </div>
             <div className="mt-6">
-              <MicroLabel>Disliked ingredients</MicroLabel>
+              <MicroLabel>Foods you&apos;d rather skip</MicroLabel>
               <div className="mt-2 flex flex-wrap gap-2">
                 {INGREDIENTS.filter((i) => i.category === 'produce' || i.category === 'protein')
                   .slice(0, 12)
@@ -384,7 +430,7 @@ export default function OnboardingPage() {
               </div>
             </div>
             <div className="mt-6">
-              <MicroLabel>Equipment</MicroLabel>
+              <MicroLabel>Kitchen tools you have</MicroLabel>
               <div className="mt-2 flex flex-wrap gap-2">
                 {EQUIPMENT.map((e) => (
                   <button
@@ -413,8 +459,8 @@ export default function OnboardingPage() {
                   value={style}
                   onChange={setStyle}
                   options={[
-                    { value: 'variety', label: 'Maximum Variety' },
-                    { value: 'strict-batch', label: 'Minimum Cooking / Batch Repeat' },
+                    { value: 'variety', label: 'More variety' },
+                    { value: 'strict-batch', label: 'Cook once / eat many' },
                   ]}
                 />
               </div>
@@ -425,11 +471,15 @@ export default function OnboardingPage() {
         {step === 4 && (
           <section className="animate-fade-up">
             <h1 className="font-display text-3xl font-semibold tracking-tight">
-              Schedule & budget
+              Schedule & weekly grocery budget
             </h1>
+            <p className="mt-2 text-sm text-zinc-600">
+              How many days and meals should we plan, and what&apos;s your grocery budget for the
+              week?
+            </p>
             <div className="mt-6 space-y-6">
               <div>
-                <MicroLabel>Days to prep</MicroLabel>
+                <MicroLabel>Days to cover</MicroLabel>
                 <div className="mt-2">
                   <Segmented
                     value={String(days) as '3' | '5' | '7'}
@@ -483,14 +533,14 @@ export default function OnboardingPage() {
           {step < 4 ? (
             <Button onClick={() => setStep((s) => s + 1)}>Continue</Button>
           ) : (
-            <Button onClick={runGenerate}>Generate Optimized Plan</Button>
+            <Button onClick={runGenerate}>Build my meal plan</Button>
           )}
         </div>
       </main>
 
       <ModalShell open={logOpen} onClose={() => {}}>
         <h2 className="font-display text-xl font-semibold tracking-tight">
-          Running optimization engine
+          Building your plan
         </h2>
         <div className="mt-4 h-1 overflow-hidden rounded-full bg-zinc-100">
           <div
@@ -505,5 +555,13 @@ export default function OnboardingPage() {
         </ul>
       </ModalShell>
     </div>
+  );
+}
+
+export default function OnboardingPage() {
+  return (
+    <AuthGate require="onboarding">
+      <OnboardingFlow />
+    </AuthGate>
   );
 }

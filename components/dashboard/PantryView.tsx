@@ -72,7 +72,9 @@ export function PantryView() {
             );
           })}
           {profile.pantryInventory.length === 0 ? (
-            <li className="px-4 py-6 text-sm text-zinc-500">Pantry empty — add items in onboarding.</li>
+            <li className="px-4 py-6 text-sm text-zinc-500">
+              Nothing listed yet — add what&apos;s already in your fridge during setup.
+            </li>
           ) : null}
         </ul>
       </div>
