@@ -28,6 +28,7 @@ import {
   withCors,
 } from './http';
 import { verifyMicrosoftIdToken } from './microsoft';
+import { generateMealsWithWorkersAI, type GeneratePrefs } from './meals/generate';
 import {
   DEFAULT_SUBSCRIPTION,
   SESSION_COOKIE,
@@ -450,6 +451,23 @@ async function handle(request: Request, env: Env): Promise<Response> {
       },
     });
     return json({ subscription: state.subscription });
+  }
+
+  // ── AI meal generation (Workers AI free tier; no user API keys) ────────
+  if (method === 'POST' && path === '/meals/generate') {
+    const body = await readJson<{ profile?: GeneratePrefs; prefs?: GeneratePrefs }>(request);
+    const prefs = body?.prefs ?? body?.profile;
+    if (!prefs || typeof prefs !== 'object') {
+      return error('Expected { profile } with diet, allergies, pantry, budget, etc.');
+    }
+    try {
+      const result = await generateMealsWithWorkersAI(env, prefs);
+      return json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Meal generation failed';
+      console.error('meals/generate failed', err);
+      return error(message, 502);
+    }
   }
 
   if (method === 'POST' && path === '/state/reset') {

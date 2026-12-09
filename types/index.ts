@@ -111,6 +111,8 @@ export interface UserProfile {
   daysToPrep: DaysToPrep;
   mealsPerDay: MealsPerDay;
   dietaryRestrictions: string[];
+  /** Free-text allergies (also mirrored into dislike filtering for the AI path). */
+  allergies?: string[];
   dislikedIngredientIds: string[];
   /** Foods / flavors the user likes (free-text + resolved catalog ids). */
   likedFoods: string[];
@@ -121,6 +123,8 @@ export interface UserProfile {
   cookTimeCapMins: number;
   availableEquipment: string[];
   weeklyBudgetUSD: number;
+  /** People eating the plan (scales batch servings / grocery). */
+  householdSize?: number;
   pantryInventory: PantryItem[];
   cookingStyle: CookingStyle;
   displayName?: string;

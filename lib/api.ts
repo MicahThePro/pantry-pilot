@@ -179,6 +179,24 @@ export async function apiResetState(): Promise<ApiResult<{ state: ApiAccountStat
   return request('/state/reset', { method: 'POST', body: '{}' });
 }
 
+/** Preference-aware meal generation via Worker → Cloudflare Workers AI (free Neurons). */
+export async function apiGenerateMeals(
+  profile: Record<string, unknown>
+): Promise<
+  ApiResult<{
+    recipes: unknown[];
+    ingredients?: unknown[];
+    source: string;
+    model?: string;
+    log?: string[];
+  }>
+> {
+  return request('/meals/generate', {
+    method: 'POST',
+    body: JSON.stringify({ profile }),
+  });
+}
+
 export function freshLocalState(): AppPersistedState {
   return emptyState();
 }

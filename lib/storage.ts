@@ -59,6 +59,7 @@ export const DEMO_PERSONAS: Record<
       daysToPrep: 5,
       mealsPerDay: 4,
       dietaryRestrictions: ['high-protein'],
+      allergies: [],
       dislikedIngredientIds: [],
       likedFoods: ['chicken', 'eggs', 'rice'],
       likedIngredientIds: ['chicken-breast', 'eggs'],
@@ -67,6 +68,7 @@ export const DEMO_PERSONAS: Record<
       cookTimeCapMins: 45,
       availableEquipment: ['Oven', 'Skillet', 'Air Fryer', 'Stovetop', 'Blender'],
       weeklyBudgetUSD: 95,
+      householdSize: 1,
       cookingStyle: 'variety',
       pantryInventory: [
         { ingredientId: 'chicken-breast', quantity: 500, unit: 'g', expiresInDays: 2 },
@@ -87,6 +89,7 @@ export const DEMO_PERSONAS: Record<
       daysToPrep: 5,
       mealsPerDay: 3,
       dietaryRestrictions: ['vegetarian'],
+      allergies: [],
       dislikedIngredientIds: ['mushrooms'],
       likedFoods: ['chickpeas', 'tofu', 'rice'],
       likedIngredientIds: ['chickpeas-canned', 'tofu-firm'],
@@ -95,6 +98,7 @@ export const DEMO_PERSONAS: Record<
       cookTimeCapMins: 40,
       availableEquipment: ['Oven', 'Skillet', 'Stovetop', 'Instant Pot'],
       weeklyBudgetUSD: 55,
+      householdSize: 1,
       cookingStyle: 'strict-batch',
       pantryInventory: [
         { ingredientId: 'chickpeas-canned', quantity: 400, unit: 'g' },
@@ -115,6 +119,7 @@ export const DEMO_PERSONAS: Record<
       daysToPrep: 7,
       mealsPerDay: 3,
       dietaryRestrictions: [],
+      allergies: [],
       dislikedIngredientIds: [],
       likedFoods: ['chicken', 'pasta', 'sheet pan'],
       likedIngredientIds: ['chicken-thigh'],
@@ -123,6 +128,7 @@ export const DEMO_PERSONAS: Record<
       cookTimeCapMins: 60,
       availableEquipment: ['Oven', 'Sheet Pan', 'Skillet', 'Stovetop', 'Instant Pot', 'Air Fryer'],
       weeklyBudgetUSD: 140,
+      householdSize: 4,
       cookingStyle: 'strict-batch',
       pantryInventory: [
         { ingredientId: 'chicken-thigh', quantity: 800, unit: 'g', expiresInDays: 2 },

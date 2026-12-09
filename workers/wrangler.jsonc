@@ -20,9 +20,13 @@
       "migrations_dir": "migrations"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   "vars": {
     "CORS_ORIGIN": "http://localhost:3000"
   }
   // Set SESSION_SECRET via `wrangler secret put SESSION_SECRET` (remote)
   // or workers/.dev.vars (local). See README.
+  // Workers AI uses the free daily Neuron allocation — no user API keys.
 }

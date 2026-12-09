@@ -1,6 +1,6 @@
-import { INGREDIENT_MAP, getIngredient } from '@/data/ingredients';
-import { RECIPES, getRecipe } from '@/data/recipes';
-import { listAllRecipes } from '@/lib/catalog';
+import { getIngredient } from '@/data/ingredients';
+import { getRecipe } from '@/data/recipes';
+import { listAllRecipes, resolveIngredient } from '@/lib/catalog';
 import {
   estimatePriceUSD,
   formatAmount,
@@ -140,7 +140,7 @@ function synergyScore(
   for (const ref of recipe.ingredients) {
     if (selectedIngredientIds.has(ref.ingredientId)) {
       overlap += 1;
-      const ing = INGREDIENT_MAP[ref.ingredientId];
+      const ing = resolveIngredient(ref.ingredientId);
       const pantryItem = pantry.find((p) => p.ingredientId === ref.ingredientId);
       if ((ing && ing.perishability >= 7) || (pantryItem?.expiresInDays != null && pantryItem.expiresInDays <= 5)) {
         perishableOverlap += 1;
@@ -180,7 +180,8 @@ export function scoreRecipes(
   recipes?: Recipe[]
 ): ScoredRecipe[] {
   const mealsPerDay = profile.mealsPerDay;
-  const corpus = recipes?.length ? recipes : RECIPES;
+  // Prefer explicit pool (AI / generative). Otherwise catalog extras + local.
+  const corpus = recipes?.length ? recipes : listAllRecipes(profile);
   return corpus
     .filter((recipe) => {
       if (mealType && recipe.mealType !== mealType) {
@@ -300,7 +301,7 @@ export function generateMealPlan(
         dayIndex: d,
         mealType: mt,
         recipeId,
-        servings: 1,
+        servings: Math.max(1, profile.householdSize ?? 1),
         usesExpiring,
       });
     }
@@ -460,7 +461,7 @@ export function generateBatchTimeline(dayPlans: DayPlan[]): BatchPrepStep[] {
   const chopNeeds = new Map<string, { name: string; notes: Set<string>; recipeIds: Set<string> }>();
   for (const r of recipes) {
     for (const ref of r.ingredients) {
-      const ing = INGREDIENT_MAP[ref.ingredientId];
+      const ing = resolveIngredient(ref.ingredientId);
       if (!ing || (ing.category !== 'produce' && ing.category !== 'protein')) continue;
       if (!ref.prepNote && ing.category === 'protein') continue;
       const key = ref.ingredientId;
@@ -555,7 +556,7 @@ export function estimateWastePreventedLbs(grocery: ConsolidatedGroceryItem[]): n
   // Approximate: pantry-matched perishable grams that would otherwise spoil
   let grams = 0;
   for (const g of grocery) {
-    const ing = INGREDIENT_MAP[g.ingredientId];
+    const ing = resolveIngredient(g.ingredientId);
     if (!ing || ing.perishability < 6) continue;
     const matched = Math.min(g.pantryOwned, g.totalNeeded);
     const asGrams = toBaseGrams(matched, g.unit, ing);

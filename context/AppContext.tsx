@@ -11,10 +11,9 @@ import {
   type ReactNode,
 } from 'react';
 import { getRecipe } from '@/data/recipes';
+import { fetchAiMealPool } from '@/lib/ai/fetchAiMeals';
 import {
   hydrateCatalogFromProfile,
-  registerIngredients,
-  registerRecipes,
   snapshotCatalogIngredients,
   snapshotCatalogRecipes,
 } from '@/lib/catalog';
@@ -52,9 +51,7 @@ import type {
   ConsolidatedGroceryItem,
   CustomGroceryItem,
   DayPlan,
-  Ingredient,
   MealSlot,
-  Recipe,
   SubscriptionState,
   UserProfile,
 } from '@/types';
@@ -197,45 +194,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const base = profileOverride ?? state.profile;
       if (!base) return [];
 
-      hydrateCatalogFromProfile(base);
-      const poolLog: string[] = [];
-      let recipes: Recipe[] | undefined;
-      try {
-        const res = await fetch('/api/recipes/pool', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ profile: base, includeRemote: true }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            recipes?: Recipe[];
-            ingredients?: Ingredient[];
-            log?: string[];
-          };
-          if (data.ingredients?.length) registerIngredients(data.ingredients);
-          if (data.recipes?.length) {
-            registerRecipes(data.recipes);
-            recipes = data.recipes;
-          }
-          poolLog.push(...(data.log ?? []));
-        } else {
-          poolLog.push('Recipe pool API unavailable — using built-in local catalog.');
-        }
-      } catch {
-        poolLog.push('Recipe pool fetch failed — using built-in local catalog.');
-      }
+      const normalized: UserProfile = {
+        ...base,
+        allergies: base.allergies ?? [],
+        householdSize: base.householdSize ?? 1,
+        likedFoods: base.likedFoods ?? [],
+        likedIngredientIds: base.likedIngredientIds ?? [],
+        cuisinePreferences: base.cuisinePreferences ?? [],
+        spiceLevel: base.spiceLevel ?? 'medium',
+        cookTimeCapMins: base.cookTimeCapMins ?? 45,
+      };
+
+      hydrateCatalogFromProfile(normalized);
+      const aiPool = await fetchAiMealPool(normalized);
 
       const profile: UserProfile = {
-        ...base,
+        ...normalized,
         catalogIngredients: snapshotCatalogIngredients(),
         catalogRecipes: snapshotCatalogRecipes(),
       };
       hydrateCatalogFromProfile(profile);
-      const result = generateMealPlan(profile, { recipes });
+
+      // AI / generative recipes only — engines handle scoring, grocery, batch, macros.
+      const result = generateMealPlan(profile, { recipes: aiPool.recipes });
       const saved = result.grocery.reduce((s, g) => s + g.moneySavedUSD, 0);
       const waste = estimateWastePreventedLbs(result.grocery);
       const meals = result.dayPlans.reduce((s, d) => s + d.meals.length, 0);
-      const calculationLog = [...poolLog, ...result.calculationLog];
+      const calculationLog = [
+        ...aiPool.log,
+        `Plan source: ${aiPool.source}`,
+        ...result.calculationLog,
+      ];
       setCalculationLog(calculationLog);
       setBatchCompleted(new Set());
       setState((prev) => ({

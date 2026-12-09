@@ -2,6 +2,8 @@ export interface Env {
   DB: D1Database;
   SESSION_SECRET: string;
   CORS_ORIGIN: string;
+  /** Cloudflare Workers AI binding (free Neuron allocation; no user API keys). */
+  AI?: Ai;
   /** Same Entra app (client) ID as NEXT_PUBLIC_AZURE_CLIENT_ID on the frontend. */
   AZURE_CLIENT_ID?: string;
   /** Tenant GUID, or `common` / `organizations` / `consumers`. Optional if AZURE_AUTHORITY is set. */
