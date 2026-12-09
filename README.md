@@ -143,12 +143,14 @@ Both **email/password** and **Microsoft Entra (MSAL)** are first-class. Microsof
 1. Azure Portal → **Microsoft Entra ID** → **App registrations** → **New registration**
 2. Name: e.g. `PantryPilot`
 3. Supported account types: match your audience (single tenant, or multitenant + personal)
-4. Redirect URI: platform **Single-page application (SPA)** → `http://localhost:3000` (add production URLs later)
+4. Redirect URI: platform **Single-page application (SPA)** → prefer `http://localhost:3000/redirect` (MSAL v5 popup bridge). `http://localhost:3000` is also fine (the app hops `#code=...` to `/redirect`). Add production URLs later.
 5. Overview → copy **Application (client) ID**
 6. (Optional) Authentication → enable ID tokens if prompted for your SPA setup
 7. API permissions: Microsoft Graph `openid`, `profile`, `email`, `User.Read` (delegated) — admin consent if required
 
 No client secret is needed (public SPA + PKCE).
+
+MSAL Browser **v5** popup login requires a **redirect bridge** page (`/redirect`) that calls `broadcastResponseToMainFrame()` and closes the popup. Do not point the popup at the marketing landing page alone — that leaves `#code=...` stuck in the popup while signup stays signed out.
 
 ### 2. Frontend env (`.env.local`)
 
