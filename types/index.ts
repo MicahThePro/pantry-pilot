@@ -24,6 +24,18 @@ export type Goal = 'cut' | 'bulk' | 'recomp' | 'budget-saver';
 export type CookingStyle = 'variety' | 'strict-batch';
 export type DaysToPrep = 3 | 5 | 7;
 export type MealsPerDay = 2 | 3 | 4;
+export type SpiceLevel = 'mild' | 'medium' | 'hot';
+
+export interface CatalogFoodHit {
+  id: string;
+  name: string;
+  source: 'local' | 'openfoodfacts' | 'themealdb';
+  aisle?: GroceryAisle;
+  category?: Ingredient['category'];
+  brand?: string;
+  /** Present when the hit is not already in the static local dictionary. */
+  ingredient?: Ingredient;
+}
 
 export interface Ingredient {
   id: string;
@@ -100,11 +112,21 @@ export interface UserProfile {
   mealsPerDay: MealsPerDay;
   dietaryRestrictions: string[];
   dislikedIngredientIds: string[];
+  /** Foods / flavors the user likes (free-text + resolved catalog ids). */
+  likedFoods: string[];
+  likedIngredientIds: string[];
+  cuisinePreferences: string[];
+  spiceLevel: SpiceLevel;
+  /** Soft cap on prep+cook minutes per recipe (0 = no cap). */
+  cookTimeCapMins: number;
   availableEquipment: string[];
   weeklyBudgetUSD: number;
   pantryInventory: PantryItem[];
   cookingStyle: CookingStyle;
   displayName?: string;
+  /** Dynamic catalog rows from Open Food Facts / TheMealDB (no API keys). */
+  catalogIngredients?: Ingredient[];
+  catalogRecipes?: Recipe[];
 }
 
 export interface MealSlot {
