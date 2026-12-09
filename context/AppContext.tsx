@@ -1,0 +1,365 @@
+'use client';
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import { getRecipe } from '@/data/recipes';
+import {
+  aggregateGrocery,
+  estimateWastePreventedLbs,
+  generateBatchTimeline,
+  generateMealPlan,
+} from '@/lib/mealEngine';
+import {
+  DEMO_PERSONAS,
+  applyTrialDay,
+  emptyState,
+  loadState,
+  resetState as resetStorage,
+  saveState,
+  type DemoPersonaId,
+} from '@/lib/storage';
+import { normalizeToIngredientDefault } from '@/lib/unitConverter';
+import type {
+  AppPersistedState,
+  BatchPrepStep,
+  ConsolidatedGroceryItem,
+  CustomGroceryItem,
+  DayPlan,
+  MealSlot,
+  SubscriptionState,
+  UserProfile,
+} from '@/types';
+
+interface AppContextValue {
+  hydrated: boolean;
+  profile: UserProfile | null;
+  dayPlans: DayPlan[];
+  grocery: ConsolidatedGroceryItem[];
+  batchSteps: BatchPrepStep[];
+  checkedGroceryIds: Set<string>;
+  customGroceryItems: CustomGroceryItem[];
+  subscription: SubscriptionState;
+  onboardingComplete: boolean;
+  calculationLog: string[];
+  weeklyCostUSD: number;
+  wasteEfficiencyPct: number;
+  setProfile: (p: UserProfile) => void;
+  generatePlan: (profile?: UserProfile) => string[];
+  updateMealSlot: (slotId: string, patch: Partial<MealSlot>) => void;
+  swapMeal: (slotId: string, recipeId: string) => void;
+  toggleGroceryChecked: (ingredientId: string) => void;
+  markHaveThis: (ingredientId: string) => void;
+  addCustomGrocery: (name: string, price: number) => void;
+  toggleCustomGrocery: (id: string) => void;
+  toggleBatchStep: (id: string) => void;
+  markDayCooked: (dayIndex: number) => void;
+  loadDemo: (persona?: DemoPersonaId) => void;
+  simulateTrialDay: (day: 1 | 28 | 31) => void;
+  activatePro: (plan: 'monthly' | 'annual') => void;
+  resetAll: () => void;
+  setOnboardingComplete: (v: boolean) => void;
+  locked: boolean;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+function recomputeDerived(
+  dayPlans: DayPlan[],
+  profile: UserProfile | null
+): {
+  grocery: ConsolidatedGroceryItem[];
+  batchSteps: BatchPrepStep[];
+  weeklyCostUSD: number;
+  wasteEfficiencyPct: number;
+} {
+  if (!profile || dayPlans.length === 0) {
+    return { grocery: [], batchSteps: [], weeklyCostUSD: 0, wasteEfficiencyPct: 100 };
+  }
+  const grocery = aggregateGrocery(dayPlans, profile.pantryInventory);
+  const batchSteps = generateBatchTimeline(dayPlans);
+  const weeklyCostUSD = grocery.reduce((s, g) => s + (g.netToBuy > 0 ? g.estimatedPriceUSD : 0), 0);
+  const totalNeeded = grocery.reduce((s, g) => s + g.totalNeeded, 0);
+  const owned = grocery.reduce((s, g) => s + Math.min(g.pantryOwned, g.totalNeeded), 0);
+  const wasteEfficiencyPct = totalNeeded > 0 ? Math.round((owned / totalNeeded) * 1000) / 10 : 100;
+  return { grocery, batchSteps, weeklyCostUSD, wasteEfficiencyPct };
+}
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [hydrated, setHydrated] = useState(false);
+  const [state, setState] = useState<AppPersistedState>(emptyState);
+  const [calculationLog, setCalculationLog] = useState<string[]>([]);
+  const [batchCompleted, setBatchCompleted] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setState(loadState());
+    setHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveState(state);
+  }, [state, hydrated]);
+
+  const derived = useMemo(
+    () => recomputeDerived(state.dayPlans, state.profile),
+    [state.dayPlans, state.profile]
+  );
+
+  const batchSteps = useMemo(
+    () =>
+      derived.batchSteps.map((s) => ({
+        ...s,
+        completed: batchCompleted.has(s.id),
+      })),
+    [derived.batchSteps, batchCompleted]
+  );
+
+  const persist = useCallback((patch: Partial<AppPersistedState>) => {
+    setState((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const generatePlan = useCallback(
+    (profileOverride?: UserProfile) => {
+      const profile = profileOverride ?? state.profile;
+      if (!profile) return [];
+      const result = generateMealPlan(profile);
+      const saved = result.grocery.reduce((s, g) => s + g.moneySavedUSD, 0);
+      const waste = estimateWastePreventedLbs(result.grocery);
+      const meals = result.dayPlans.reduce((s, d) => s + d.meals.length, 0);
+      setCalculationLog(result.calculationLog);
+      setBatchCompleted(new Set());
+      setState((prev) => ({
+        ...prev,
+        profile,
+        dayPlans: result.dayPlans,
+        checkedGroceryIds: [],
+        onboardingComplete: true,
+        subscription: {
+          ...prev.subscription,
+          mealsPlanned: prev.subscription.mealsPlanned + meals,
+          grocerySavedUSD: Math.round((prev.subscription.grocerySavedUSD + saved) * 100) / 100,
+          wastePreventedLbs: Math.round((prev.subscription.wastePreventedLbs + waste) * 10) / 10,
+        },
+      }));
+      return result.calculationLog;
+    },
+    [state.profile]
+  );
+
+  const setProfile = useCallback((p: UserProfile) => {
+    persist({ profile: p });
+  }, [persist]);
+
+  const updateMealSlot = useCallback(
+    (slotId: string, patch: Partial<MealSlot>) => {
+      if (state.subscription.tier === 'EXPIRED') return;
+      setState((prev) => ({
+        ...prev,
+        dayPlans: prev.dayPlans.map((day) => ({
+          ...day,
+          meals: day.meals.map((m) => (m.id === slotId ? { ...m, ...patch } : m)),
+        })),
+      }));
+    },
+    [state.subscription.tier]
+  );
+
+  const swapMeal = useCallback(
+    (slotId: string, recipeId: string) => {
+      updateMealSlot(slotId, { recipeId, usesExpiring: false });
+    },
+    [updateMealSlot]
+  );
+
+  const toggleGroceryChecked = useCallback((ingredientId: string) => {
+    setState((prev) => {
+      const set = new Set(prev.checkedGroceryIds);
+      if (set.has(ingredientId)) set.delete(ingredientId);
+      else set.add(ingredientId);
+      return { ...prev, checkedGroceryIds: Array.from(set) };
+    });
+  }, []);
+
+  const markHaveThis = useCallback((ingredientId: string) => {
+    setState((prev) => {
+      if (!prev.profile) return prev;
+      const item = derived.grocery.find((g) => g.ingredientId === ingredientId);
+      if (!item) return prev;
+      const pantry = [...prev.profile.pantryInventory];
+      const idx = pantry.findIndex((p) => p.ingredientId === ingredientId);
+      if (idx >= 0) {
+        pantry[idx] = {
+          ...pantry[idx],
+          quantity: pantry[idx].quantity + item.netToBuy,
+        };
+      } else {
+        pantry.push({
+          ingredientId,
+          quantity: item.totalNeeded,
+          unit: item.unit,
+        });
+      }
+      return {
+        ...prev,
+        profile: { ...prev.profile, pantryInventory: pantry },
+      };
+    });
+  }, [derived.grocery]);
+
+  const addCustomGrocery = useCallback((name: string, price: number) => {
+    const id = `custom-${Date.now()}`;
+    setState((prev) => ({
+      ...prev,
+      customGroceryItems: [
+        ...prev.customGroceryItems,
+        { id, name, estimatedPriceUSD: price, checked: false },
+      ],
+    }));
+  }, []);
+
+  const toggleCustomGrocery = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      customGroceryItems: prev.customGroceryItems.map((c) =>
+        c.id === id ? { ...c, checked: !c.checked } : c
+      ),
+    }));
+  }, []);
+
+  const toggleBatchStep = useCallback((id: string) => {
+    setBatchCompleted((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const markDayCooked = useCallback((dayIndex: number) => {
+    setState((prev) => {
+      if (!prev.profile) return prev;
+      const day = prev.dayPlans.find((d) => d.dayIndex === dayIndex);
+      if (!day) return prev;
+      const pantry = prev.profile.pantryInventory.map((p) => ({ ...p }));
+      for (const meal of day.meals) {
+        const recipe = getRecipe(meal.recipeId);
+        const scale = meal.servings / recipe.servingsPerBatch;
+        for (const ref of recipe.ingredients) {
+          const idx = pantry.findIndex((p) => p.ingredientId === ref.ingredientId);
+          if (idx < 0) continue;
+          const used = normalizeToIngredientDefault(
+            ref.amount * scale,
+            ref.unit,
+            ref.ingredientId
+          ).amount;
+          pantry[idx] = {
+            ...pantry[idx],
+            quantity: Math.max(0, pantry[idx].quantity - used),
+          };
+        }
+      }
+      return {
+        ...prev,
+        profile: { ...prev.profile, pantryInventory: pantry },
+      };
+    });
+  }, []);
+
+  const loadDemo = useCallback(
+    (persona: DemoPersonaId = 'gym-bro') => {
+      const demo = DEMO_PERSONAS[persona];
+      const log = generateMealPlan(demo.profile);
+      setCalculationLog(log.calculationLog);
+      setBatchCompleted(new Set());
+      setState({
+        ...emptyState(),
+        profile: demo.profile,
+        dayPlans: log.dayPlans,
+        onboardingComplete: true,
+        demoPersona: persona,
+        subscription: {
+          ...emptyState().subscription,
+          mealsPlanned: log.dayPlans.reduce((s, d) => s + d.meals.length, 0),
+          grocerySavedUSD: log.grocery.reduce((s, g) => s + g.moneySavedUSD, 0),
+          wastePreventedLbs: estimateWastePreventedLbs(log.grocery),
+        },
+      });
+    },
+    []
+  );
+
+  const simulateTrialDay = useCallback((day: 1 | 28 | 31) => {
+    setState((prev) => ({
+      ...prev,
+      subscription: applyTrialDay(prev.subscription, day),
+    }));
+  }, []);
+
+  const activatePro = useCallback((plan: 'monthly' | 'annual') => {
+    setState((prev) => ({
+      ...prev,
+      subscription: {
+        ...prev.subscription,
+        tier: 'PRO_ACTIVE',
+        trialDaysRemaining: 0,
+        plan,
+      },
+    }));
+  }, []);
+
+  const resetAll = useCallback(() => {
+    setBatchCompleted(new Set());
+    setCalculationLog([]);
+    setState(resetStorage());
+  }, []);
+
+  const setOnboardingComplete = useCallback((v: boolean) => {
+    persist({ onboardingComplete: v });
+  }, [persist]);
+
+  const value: AppContextValue = {
+    hydrated,
+    profile: state.profile,
+    dayPlans: state.dayPlans,
+    grocery: derived.grocery,
+    batchSteps,
+    checkedGroceryIds: new Set(state.checkedGroceryIds),
+    customGroceryItems: state.customGroceryItems,
+    subscription: state.subscription,
+    onboardingComplete: state.onboardingComplete,
+    calculationLog,
+    weeklyCostUSD: derived.weeklyCostUSD,
+    wasteEfficiencyPct: derived.wasteEfficiencyPct,
+    setProfile,
+    generatePlan,
+    updateMealSlot,
+    swapMeal,
+    toggleGroceryChecked,
+    markHaveThis,
+    addCustomGrocery,
+    toggleCustomGrocery,
+    toggleBatchStep,
+    markDayCooked,
+    loadDemo,
+    simulateTrialDay,
+    activatePro,
+    resetAll,
+    setOnboardingComplete,
+    locked: state.subscription.tier === 'EXPIRED',
+  };
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used within AppProvider');
+  return ctx;
+}
