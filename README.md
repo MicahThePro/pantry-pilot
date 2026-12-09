@@ -10,6 +10,24 @@ Precision custom meal prep, batch-cooking, and zero-waste grocery optimization.
 - Client-side meal engine (`unitConverter`, `mealEngine`)
 - **Cloudflare Workers + D1** API for email/password + Microsoft Entra SSO and account persistence (profile, meal plan, pantry, grocery checks, trial)
 - **MSAL (auth code + PKCE)** on signup/signin; Worker verifies ID tokens and issues `pp_session` cookies
+- **Keyless food data**: large local ingredient + recipe catalog; optional [Open Food Facts](https://world.openfoodfacts.org/) and [TheMealDB](https://www.themealdb.com/) (no API-key signup, no paid plans)
+
+## Food & recipe data (no API keys)
+
+PantryPilot does **not** require USDA FoodData Central, Spoonacular, or any paid food API.
+
+| Source | Auth | Used for |
+|--------|------|----------|
+| Local catalog (`data/ingredients.ts`, `data/recipes.ts`) | None | Primary pantry search, dislikes/likes, meal generation |
+| Open Food Facts | None (send a descriptive `User-Agent`) | Optional extra ingredient search hits |
+| TheMealDB free endpoints | None (public test key `1` in the URL path) | Optional recipe pool enrichment |
+
+If remotes are down or rate-limited, generation falls back to the local catalog automatically. Nothing in onboarding or plan generation is blocked on API keys.
+
+### Optional remote endpoints (built-in)
+
+- `GET /api/foods/search?q=…` — local-first search, then Open Food Facts
+- `POST /api/recipes/pool` — local recipes + optional TheMealDB imports
 
 ## Run locally (Next + Worker)
 
@@ -197,5 +215,7 @@ Production: set `AZURE_CLIENT_ID` as a Worker var/secret (same value as the publ
 
 ## Data
 
-- 60+ ingredients in `data/ingredients.ts`
-- 24+ recipes in `data/recipes.ts`
+- 200+ ingredients in `data/ingredients.ts` (local primary catalog)
+- 60+ meal-prep recipes in `data/recipes.ts` (local primary catalog)
+- Optional enrichment via Open Food Facts + TheMealDB (keyless; never required)
+- Onboarding extras: cuisine tags, spice level, cook-time cap, liked/weird tastes, budget up to $500, catalog search for pantry & dislikes

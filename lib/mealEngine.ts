@@ -1,5 +1,6 @@
 import { INGREDIENT_MAP, getIngredient } from '@/data/ingredients';
 import { RECIPES, getRecipe } from '@/data/recipes';
+import { listAllRecipes } from '@/lib/catalog';
 import {
   estimatePriceUSD,
   formatAmount,
@@ -21,6 +22,55 @@ import type {
 } from '@/types';
 
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+export interface GenerateMealPlanOptions {
+  /** Override / expand the recipe corpus (local + optional free remotes). */
+  recipes?: Recipe[];
+}
+
+function recipePool(profile: UserProfile, options?: GenerateMealPlanOptions): Recipe[] {
+  if (options?.recipes?.length) return options.recipes;
+  return listAllRecipes(profile);
+}
+
+function totalCookMins(recipe: Recipe): number {
+  return (recipe.prepTimeMins || 0) + (recipe.cookTimeMins || 0);
+}
+
+function spicePenalty(recipe: Recipe, profile: UserProfile): number {
+  const level = profile.spiceLevel ?? 'medium';
+  const blob = `${recipe.title} ${recipe.description} ${recipe.cuisine}`.toLowerCase();
+  const hot = /spicy|chili|chilli|habanero|gochujang|cayenne|hot sauce|jalapeño|jalapeno|harissa|szechuan|sichuan/.test(
+    blob
+  );
+  const mild = /mild|gentle|lemon|herb|yogurt|steam/.test(blob);
+  if (level === 'mild' && hot) return -18;
+  if (level === 'hot' && mild && !hot) return -4;
+  if (level === 'hot' && hot) return 8;
+  return 0;
+}
+
+function preferenceBonus(recipe: Recipe, profile: UserProfile): number {
+  let bonus = 0;
+  const cuisines = profile.cuisinePreferences ?? [];
+  if (cuisines.length) {
+    const hit = cuisines.some((c) => recipe.cuisine.toLowerCase().includes(c.toLowerCase()));
+    bonus += hit ? 12 : -4;
+  }
+  const likedIds = new Set(profile.likedIngredientIds ?? []);
+  const likedFoods = (profile.likedFoods ?? []).map((s) => s.toLowerCase());
+  for (const ref of recipe.ingredients) {
+    if (likedIds.has(ref.ingredientId)) bonus += 4;
+  }
+  const title = `${recipe.title} ${recipe.description}`.toLowerCase();
+  for (const food of likedFoods) {
+    if (food && title.includes(food)) bonus += 5;
+  }
+  if (profile.cookTimeCapMins && profile.cookTimeCapMins > 0) {
+    if (totalCookMins(recipe) > profile.cookTimeCapMins) return -1000;
+  }
+  return bonus + spicePenalty(recipe, profile);
+}
 
 function mealTypesForDay(mealsPerDay: number): MealType[] {
   if (mealsPerDay === 2) return ['lunch', 'dinner'];
@@ -126,29 +176,37 @@ function macroBudgetFit(recipe: Recipe, profile: UserProfile, mealsPerDay: numbe
 export function scoreRecipes(
   profile: UserProfile,
   selectedIngredientIds: Set<string> = new Set(),
-  mealType?: MealType
+  mealType?: MealType,
+  recipes?: Recipe[]
 ): ScoredRecipe[] {
   const mealsPerDay = profile.mealsPerDay;
-  return RECIPES.filter((recipe) => {
-    if (mealType && recipe.mealType !== mealType) {
-      // allow snack as dinner alternative when mealsPerDay includes snack only for snack slots
-      if (!(mealType === 'dinner' && recipe.mealType === 'snack')) return false;
-    }
-    if (recipeUsesDisliked(recipe, profile.dislikedIngredientIds)) return false;
-    if (!recipeMatchesDiet(recipe, profile.dietaryRestrictions)) return false;
-    if (!equipmentOk(recipe, profile.availableEquipment)) return false;
-    return true;
-  })
+  const corpus = recipes?.length ? recipes : RECIPES;
+  return corpus
+    .filter((recipe) => {
+      if (mealType && recipe.mealType !== mealType) {
+        // allow snack as dinner alternative when mealsPerDay includes snack only for snack slots
+        if (!(mealType === 'dinner' && recipe.mealType === 'snack')) return false;
+      }
+      if (recipeUsesDisliked(recipe, profile.dislikedIngredientIds)) return false;
+      if (!recipeMatchesDiet(recipe, profile.dietaryRestrictions)) return false;
+      if (!equipmentOk(recipe, profile.availableEquipment)) return false;
+      if (profile.cookTimeCapMins && profile.cookTimeCapMins > 0 && totalCookMins(recipe) > profile.cookTimeCapMins) {
+        return false;
+      }
+      return true;
+    })
     .map((recipe) => {
       const pantry = pantryMatchScore(recipe, profile.pantryInventory);
       const synergy = synergyScore(recipe, selectedIngredientIds, profile.pantryInventory);
       const macro = macroBudgetFit(recipe, profile, mealsPerDay);
-      const score = pantry.score * 0.4 + synergy * 0.3 + macro * 0.3;
+      const pref = preferenceBonus(recipe, profile);
+      const score = pantry.score * 0.35 + synergy * 0.25 + macro * 0.25 + Math.max(-20, Math.min(20, pref)) * 0.15;
       const reasons: string[] = [];
       if (pantry.usesExpiring) reasons.push('Uses expiring pantry item');
       if (pantry.score > 60) reasons.push('Strong pantry match');
       if (synergy > 60) reasons.push('Shares ingredients with plan');
       if (macro > 70) reasons.push('Fits macros & budget');
+      if (pref >= 8) reasons.push('Matches cuisine / likes');
       return {
         recipe,
         score,
@@ -172,9 +230,15 @@ function pickBest(
   return scored[0] ?? null;
 }
 
-export function generateMealPlan(profile: UserProfile): MealEngineResult {
+export function generateMealPlan(
+  profile: UserProfile,
+  options?: GenerateMealPlanOptions
+): MealEngineResult {
   const log: string[] = [];
-  log.push('Filtering recipes by dietary restrictions, dislikes, and equipment…');
+  const corpus = recipePool(profile, options);
+  log.push(
+    `Filtering ${corpus.length} recipes by diet, dislikes, equipment, cook-time, and preferences…`
+  );
   const mealTypes = mealTypesForDay(profile.mealsPerDay);
   const days = profile.daysToPrep;
   const dayPlans: DayPlan[] = [];
@@ -188,7 +252,7 @@ export function generateMealPlan(profile: UserProfile): MealEngineResult {
     log.push('Strict-batch mode: selecting 2–3 core recipes to repeat…');
     for (const mt of ['breakfast', 'lunch', 'dinner'] as MealType[]) {
       if (!mealTypes.includes(mt)) continue;
-      const scored = scoreRecipes(profile, selectedIngredientIds, mt);
+      const scored = scoreRecipes(profile, selectedIngredientIds, mt, corpus);
       const best = scored[0];
       if (best) {
         batchCores[mt] = best.recipe.id;
@@ -198,7 +262,7 @@ export function generateMealPlan(profile: UserProfile): MealEngineResult {
     }
   }
 
-  log.push('Scoring candidates with pantry match (40%), synergy (30%), macro/budget (30%)…');
+  log.push('Scoring candidates with pantry, synergy, macros/budget, and taste preferences…');
 
   for (let d = 0; d < days; d++) {
     const meals: MealSlot[] = [];
@@ -210,12 +274,12 @@ export function generateMealPlan(profile: UserProfile): MealEngineResult {
         const { usesExpiring: ue } = pantryMatchScore(getRecipe(recipeId), profile.pantryInventory);
         usesExpiring = ue;
       } else {
-        const scored = scoreRecipes(profile, selectedIngredientIds, mt);
+        const scored = scoreRecipes(profile, selectedIngredientIds, mt, corpus);
         // For variety: prefer unused; allow snack pool for snack slots
         const pool =
           mt === 'snack'
-            ? scoreRecipes(profile, selectedIngredientIds, 'snack').concat(
-                scoreRecipes(profile, selectedIngredientIds, 'breakfast').slice(0, 3)
+            ? scoreRecipes(profile, selectedIngredientIds, 'snack', corpus).concat(
+                scoreRecipes(profile, selectedIngredientIds, 'breakfast', corpus).slice(0, 3)
               )
             : scored;
         const pick = pickBest(pool, usedRecipeIds, false) ?? pickBest(scored, usedRecipeIds, true);
@@ -482,7 +546,7 @@ export function rankSwapAlternatives(
       getRecipe(meal.recipeId).ingredients.forEach((i) => selected.add(i.ingredientId));
     }
   }
-  return scoreRecipes(profile, selected, currentSlot.mealType).filter(
+  return scoreRecipes(profile, selected, currentSlot.mealType, listAllRecipes(profile)).filter(
     (s) => s.recipe.id !== currentSlot.recipeId
   );
 }

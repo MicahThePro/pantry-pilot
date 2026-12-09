@@ -12,6 +12,13 @@ import {
 } from 'react';
 import { getRecipe } from '@/data/recipes';
 import {
+  hydrateCatalogFromProfile,
+  registerIngredients,
+  registerRecipes,
+  snapshotCatalogIngredients,
+  snapshotCatalogRecipes,
+} from '@/lib/catalog';
+import {
   aggregateGrocery,
   estimateWastePreventedLbs,
   generateBatchTimeline,
@@ -45,7 +52,9 @@ import type {
   ConsolidatedGroceryItem,
   CustomGroceryItem,
   DayPlan,
+  Ingredient,
   MealSlot,
+  Recipe,
   SubscriptionState,
   UserProfile,
 } from '@/types';
@@ -66,7 +75,7 @@ interface AppContextValue {
   weeklyCostUSD: number;
   wasteEfficiencyPct: number;
   setProfile: (p: UserProfile) => void;
-  generatePlan: (profile?: UserProfile) => string[];
+  generatePlan: (profile?: UserProfile) => Promise<string[]>;
   updateMealSlot: (slotId: string, patch: Partial<MealSlot>) => void;
   swapMeal: (slotId: string, recipeId: string) => void;
   toggleGroceryChecked: (ingredientId: string) => void;
@@ -136,6 +145,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (cancelled) return;
       if (result.ok && result.session && result.state) {
         skipNextPersist.current = true;
+        hydrateCatalogFromProfile(result.state.profile);
         setSession(result.session);
         setState(result.state);
       } else {
@@ -183,14 +193,50 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const generatePlan = useCallback(
-    (profileOverride?: UserProfile) => {
-      const profile = profileOverride ?? state.profile;
-      if (!profile) return [];
-      const result = generateMealPlan(profile);
+    async (profileOverride?: UserProfile) => {
+      const base = profileOverride ?? state.profile;
+      if (!base) return [];
+
+      hydrateCatalogFromProfile(base);
+      const poolLog: string[] = [];
+      let recipes: Recipe[] | undefined;
+      try {
+        const res = await fetch('/api/recipes/pool', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profile: base, includeRemote: true }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            recipes?: Recipe[];
+            ingredients?: Ingredient[];
+            log?: string[];
+          };
+          if (data.ingredients?.length) registerIngredients(data.ingredients);
+          if (data.recipes?.length) {
+            registerRecipes(data.recipes);
+            recipes = data.recipes;
+          }
+          poolLog.push(...(data.log ?? []));
+        } else {
+          poolLog.push('Recipe pool API unavailable — using built-in local catalog.');
+        }
+      } catch {
+        poolLog.push('Recipe pool fetch failed — using built-in local catalog.');
+      }
+
+      const profile: UserProfile = {
+        ...base,
+        catalogIngredients: snapshotCatalogIngredients(),
+        catalogRecipes: snapshotCatalogRecipes(),
+      };
+      hydrateCatalogFromProfile(profile);
+      const result = generateMealPlan(profile, { recipes });
       const saved = result.grocery.reduce((s, g) => s + g.moneySavedUSD, 0);
       const waste = estimateWastePreventedLbs(result.grocery);
       const meals = result.dayPlans.reduce((s, d) => s + d.meals.length, 0);
-      setCalculationLog(result.calculationLog);
+      const calculationLog = [...poolLog, ...result.calculationLog];
+      setCalculationLog(calculationLog);
       setBatchCompleted(new Set());
       setState((prev) => ({
         ...prev,
@@ -205,7 +251,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           wastePreventedLbs: Math.round((prev.subscription.wastePreventedLbs + waste) * 10) / 10,
         },
       }));
-      return result.calculationLog;
+      return calculationLog;
     },
     [state.profile]
   );
@@ -337,6 +383,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const loadDemo = useCallback((persona: DemoPersonaId = 'gym-bro') => {
     const demo = DEMO_PERSONAS[persona];
+    hydrateCatalogFromProfile(demo.profile);
     const log = generateMealPlan(demo.profile);
     setCalculationLog(log.calculationLog);
     setBatchCompleted(new Set());

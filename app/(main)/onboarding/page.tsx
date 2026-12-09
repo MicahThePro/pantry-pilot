@@ -4,20 +4,35 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AuthGate } from '@/components/auth/AuthGate';
+import { FoodSearchPicker } from '@/components/onboarding/FoodSearchPicker';
 import { Button, Input, MicroLabel, ModalShell, Segmented } from '@/components/ui';
 import { INGREDIENTS } from '@/data/ingredients';
+import { registerIngredients } from '@/lib/catalog';
 import { useApp } from '@/context/AppContext';
 import type {
+  CatalogFoodHit,
   CookingStyle,
   DaysToPrep,
   Goal,
   MealsPerDay,
   PantryItem,
+  SpiceLevel,
   Unit,
   UserProfile,
 } from '@/types';
 
 const EQUIPMENT = ['Air Fryer', 'Instant Pot', 'Oven', 'Stovetop', 'Blender', 'Sheet Pan', 'Skillet'];
+const CUISINES = [
+  'American',
+  'Mexican',
+  'Italian',
+  'Indian',
+  'Chinese',
+  'Japanese',
+  'Thai',
+  'Mediterranean',
+  'Korean',
+];
 const DIETS = [
   { id: 'vegetarian', label: 'Vegetarian' },
   { id: 'vegan', label: 'Vegan' },
@@ -28,7 +43,6 @@ const DIETS = [
 ];
 
 function calcDailyTargets(weightLbs: number, activity: number, goal: Goal) {
-  // Simple estimate of daily calorie need from weight × activity.
   const maintenance = weightLbs * 10 * activity;
   let calories = maintenance;
   if (goal === 'cut') calories = maintenance * 0.8;
@@ -45,12 +59,16 @@ function calcDailyTargets(weightLbs: number, activity: number, goal: Goal) {
   };
 }
 
+function ensureCatalogIngredient(hit: CatalogFoodHit) {
+  if (hit.ingredient) registerIngredients([hit.ingredient]);
+}
+
 function OnboardingFlow() {
   const router = useRouter();
   const { generatePlan, setProfile, session, signOut } = useApp();
   const [step, setStep] = useState(1);
   const [pantry, setPantry] = useState<PantryItem[]>([]);
-  const [search, setSearch] = useState('');
+  const [pantryNames, setPantryNames] = useState<Record<string, string>>({});
   const [macroMode, setMacroMode] = useState<'manual' | 'auto'>('auto');
   const [weight, setWeight] = useState(175);
   const [activity, setActivity] = useState(1.4);
@@ -58,6 +76,13 @@ function OnboardingFlow() {
   const [manual, setManual] = useState({ calories: 2200, protein: 150, carbs: 220, fat: 70 });
   const [diets, setDiets] = useState<string[]>([]);
   const [disliked, setDisliked] = useState<string[]>([]);
+  const [dislikeNames, setDislikeNames] = useState<Record<string, string>>({});
+  const [likedIds, setLikedIds] = useState<string[]>([]);
+  const [likedFoods, setLikedFoods] = useState<string[]>([]);
+  const [weirdTaste, setWeirdTaste] = useState('');
+  const [cuisines, setCuisines] = useState<string[]>(['American']);
+  const [spiceLevel, setSpiceLevel] = useState<SpiceLevel>('medium');
+  const [cookTimeCap, setCookTimeCap] = useState(45);
   const [equipment, setEquipment] = useState<string[]>(['Oven', 'Stovetop', 'Skillet']);
   const [style, setStyle] = useState<CookingStyle>('variety');
   const [days, setDays] = useState<DaysToPrep>(5);
@@ -72,39 +97,62 @@ function OnboardingFlow() {
     [macroMode, weight, activity, goal, manual]
   );
 
-  const suggestions = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return [];
-    return INGREDIENTS.filter((i) => i.name.toLowerCase().includes(q)).slice(0, 8);
-  }, [search]);
-
   const quickAdd = INGREDIENTS.filter((i) =>
     ['protein', 'produce', 'grain'].includes(i.category)
-  ).slice(0, 18);
+  ).slice(0, 24);
 
-  function addPantry(id: string, expiring = false) {
+  const dislikeQuick = INGREDIENTS.filter(
+    (i) => i.category === 'produce' || i.category === 'protein'
+  ).slice(0, 16);
+
+  const likeQuick = INGREDIENTS.filter((i) =>
+    ['protein', 'produce', 'grain', 'dairy'].includes(i.category)
+  ).slice(0, 16);
+
+  function addPantryFromHit(hit: CatalogFoodHit) {
+    ensureCatalogIngredient(hit);
+    const local = INGREDIENTS.find((i) => i.id === hit.id);
+    const unit = (local?.defaultUnit || hit.ingredient?.defaultUnit || 'g') as Unit;
+    const quantity = unit === 'unit' ? 2 : 200;
+    setPantryNames((prev) => ({ ...prev, [hit.id]: hit.name }));
     setPantry((prev) => {
-      if (prev.some((p) => p.ingredientId === id)) {
-        return prev.map((p) =>
-          p.ingredientId === id
-            ? { ...p, expiresInDays: expiring ? 2 : p.expiresInDays }
-            : p
-        );
-      }
-      const ing = INGREDIENTS.find((i) => i.id === id)!;
+      if (prev.some((p) => p.ingredientId === hit.id)) return prev;
       return [
         ...prev,
         {
-          ingredientId: id,
-          quantity: ing.defaultUnit === 'unit' ? 2 : 200,
-          unit: ing.defaultUnit as Unit,
-          expiresInDays: expiring ? 2 : undefined,
+          ingredientId: hit.id,
+          quantity,
+          unit,
         },
       ];
     });
   }
 
+  function toggleDislike(hit: CatalogFoodHit) {
+    ensureCatalogIngredient(hit);
+    setDislikeNames((prev) => ({ ...prev, [hit.id]: hit.name }));
+    setDisliked((prev) =>
+      prev.includes(hit.id) ? prev.filter((x) => x !== hit.id) : [...prev, hit.id]
+    );
+  }
+
+  function toggleLike(hit: CatalogFoodHit) {
+    ensureCatalogIngredient(hit);
+    setLikedIds((prev) =>
+      prev.includes(hit.id) ? prev.filter((x) => x !== hit.id) : [...prev, hit.id]
+    );
+    setLikedFoods((prev) => {
+      const name = hit.name.toLowerCase();
+      if (prev.includes(name)) return prev.filter((x) => x !== name);
+      return [...prev, name];
+    });
+  }
+
   function buildProfile(): UserProfile {
+    const weird = weirdTaste
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     return {
       goal,
       dailyTargets: targets,
@@ -112,6 +160,11 @@ function OnboardingFlow() {
       mealsPerDay: meals,
       dietaryRestrictions: diets,
       dislikedIngredientIds: disliked,
+      likedIngredientIds: likedIds,
+      likedFoods: Array.from(new Set([...likedFoods, ...weird])),
+      cuisinePreferences: cuisines,
+      spiceLevel,
+      cookTimeCapMins: cookTimeCap,
       availableEquipment: equipment,
       weeklyBudgetUSD: budget,
       pantryInventory: pantry,
@@ -126,20 +179,21 @@ function OnboardingFlow() {
     setLogOpen(true);
     setLogProgress(0);
     const lines = [
-      'Checking what you already have…',
-      'Filtering recipes for your diet and kitchen tools…',
-      'Picking meals that use leftovers and hit your calorie/protein goals…',
-      'Building one combined grocery list…',
-      'Ordering cook-once steps so you spend less time cooking…',
+      'Checking pantry against the local food catalog…',
+      'Pulling optional free recipes (TheMealDB) — no API keys needed…',
+      'Filtering by diet, cook-time, cuisine, and spice…',
+      'Scoring pantry match, leftovers, and macros…',
+      'Building grocery list + batch-prep timeline…',
     ];
     setLogLines([]);
     for (let i = 0; i < lines.length; i++) {
-      await new Promise((r) => setTimeout(r, 280));
+      await new Promise((r) => setTimeout(r, 220));
       setLogLines((prev) => [...prev, lines[i]]);
-      setLogProgress(((i + 1) / lines.length) * 100);
+      setLogProgress(((i + 1) / lines.length) * 80);
     }
-    const engineLog = generatePlan(profile);
-    setLogLines((prev) => [...prev, ...engineLog.slice(0, 6), 'Done. Opening your plan…']);
+    const engineLog = await generatePlan(profile);
+    setLogProgress(100);
+    setLogLines((prev) => [...prev, ...engineLog.slice(0, 8), 'Done. Opening your plan…']);
     await new Promise((r) => setTimeout(r, 500));
     router.push('/dashboard');
   }
@@ -181,52 +235,24 @@ function OnboardingFlow() {
               What&apos;s already in your fridge?
             </h1>
             <p className="mt-2 text-sm text-zinc-600">
-              Add food you already have. Mark anything that will spoil soon so we use it first and
-              cut waste.
+              Search the built-in catalog (200+ foods) or Open Food Facts — no API keys required.
+              Mark anything that will spoil soon so we use it first.
             </p>
-            <Input
-              className="mt-4"
-              placeholder="Search ingredients…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            {suggestions.length > 0 && (
-              <ul className="mt-2 overflow-hidden rounded-lg border border-zinc-200 bg-white">
-                {suggestions.map((s) => (
-                  <li key={s.id}>
-                    <button
-                      type="button"
-                      className="w-full px-3 py-2 text-left text-sm hover:bg-zinc-50"
-                      onClick={() => {
-                        addPantry(s.id);
-                        setSearch('');
-                      }}
-                    >
-                      {s.name}
-                      <span className="ml-2 text-xs text-zinc-500">{s.aisle}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
             <div className="mt-4">
-              <MicroLabel>Quick add</MicroLabel>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {quickAdd.map((i) => (
-                  <button
-                    key={i.id}
-                    type="button"
-                    onClick={() => addPantry(i.id)}
-                    className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs text-zinc-700 hover:border-emerald-800"
-                  >
-                    {i.name}
-                  </button>
-                ))}
-              </div>
+              <FoodSearchPicker
+                mode="pantry"
+                label="Search & add"
+                selectedIds={pantry.map((p) => p.ingredientId)}
+                onToggle={addPantryFromHit}
+                quickPicks={quickAdd}
+              />
             </div>
             <ul className="mt-6 space-y-2">
               {pantry.map((p) => {
-                const name = INGREDIENTS.find((i) => i.id === p.ingredientId)?.name ?? p.ingredientId;
+                const name =
+                  pantryNames[p.ingredientId] ||
+                  INGREDIENTS.find((i) => i.id === p.ingredientId)?.name ||
+                  p.ingredientId;
                 return (
                   <li
                     key={p.ingredientId}
@@ -259,7 +285,7 @@ function OnboardingFlow() {
                           : 'rounded border border-zinc-200 px-2 py-1 text-[11px] text-zinc-600'
                       }
                     >
-                      Spoils soon
+                      Expiring &lt; 3d
                     </button>
                   </li>
                 );
@@ -271,19 +297,15 @@ function OnboardingFlow() {
         {step === 2 && (
           <section className="animate-fade-up">
             <h1 className="font-display text-3xl font-semibold tracking-tight">
-              Your daily food targets
+              Daily food targets
             </h1>
-            <p className="mt-2 text-sm text-zinc-600">
-              We&apos;ll size meals around calories and protein. Estimate from your weight, or enter
-              numbers yourself.
-            </p>
             <div className="mt-4">
               <Segmented
                 value={macroMode}
                 onChange={setMacroMode}
                 options={[
-                  { value: 'auto', label: 'Estimate for me' },
-                  { value: 'manual', label: 'Enter my own' },
+                  { value: 'auto', label: 'Quick estimate' },
+                  { value: 'manual', label: 'Enter myself' },
                 ]}
               />
             </div>
@@ -299,10 +321,7 @@ function OnboardingFlow() {
                   />
                 </label>
                 <label className="block text-sm">
-                  How active are you?
-                  <span className="mt-1 block text-xs text-zinc-500">
-                    1.2 desk job · 1.4 light activity · 1.6 workouts most days · 1.8 very active
-                  </span>
+                  Activity multiplier
                   <Input
                     type="number"
                     step="0.1"
@@ -318,10 +337,10 @@ function OnboardingFlow() {
                       value={goal}
                       onChange={setGoal}
                       options={[
-                        { value: 'cut', label: 'Lose weight' },
-                        { value: 'recomp', label: 'Stay steady' },
-                        { value: 'bulk', label: 'Build muscle' },
-                        { value: 'budget-saver', label: 'Save money' },
+                        { value: 'cut', label: 'Cut' },
+                        { value: 'recomp', label: 'Recomp' },
+                        { value: 'bulk', label: 'Bulk' },
+                        { value: 'budget-saver', label: 'Budget' },
                       ]}
                     />
                   </div>
@@ -378,7 +397,8 @@ function OnboardingFlow() {
               How you like to cook
             </h1>
             <p className="mt-2 text-sm text-zinc-600">
-              Tell us about diet preferences, foods to skip, and what appliances you have.
+              Diet, tastes, cuisine, spice, cook-time, and tools. Dislike/like pickers search the
+              full catalog.
             </p>
             <div className="mt-6">
               <MicroLabel>Diet preferences</MicroLabel>
@@ -403,31 +423,99 @@ function OnboardingFlow() {
                 ))}
               </div>
             </div>
+
             <div className="mt-6">
-              <MicroLabel>Foods you&apos;d rather skip</MicroLabel>
+              <FoodSearchPicker
+                mode="dislike"
+                label="Foods you'd rather skip"
+                hint="Search local catalog or Open Food Facts."
+                selectedIds={disliked}
+                onToggle={toggleDislike}
+                quickPicks={dislikeQuick}
+              />
+              {disliked.length > 0 && (
+                <p className="mt-2 text-xs text-zinc-500">
+                  Skipping:{' '}
+                  {disliked.map((id) => dislikeNames[id] || id).join(', ')}
+                </p>
+              )}
+            </div>
+
+            <div className="mt-6">
+              <FoodSearchPicker
+                mode="like"
+                label="Foods you like"
+                hint="Boost recipes that use these."
+                selectedIds={likedIds}
+                onToggle={toggleLike}
+                quickPicks={likeQuick}
+              />
+              <label className="mt-3 block text-sm text-zinc-600">
+                Weird tastes / free-text likes (comma-separated)
+                <Input
+                  className="mt-1"
+                  placeholder="e.g. anchovies, lots of cilantro, bitter greens"
+                  value={weirdTaste}
+                  onChange={(e) => setWeirdTaste(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <div className="mt-6">
+              <MicroLabel>Cuisine tags</MicroLabel>
               <div className="mt-2 flex flex-wrap gap-2">
-                {INGREDIENTS.filter((i) => i.category === 'produce' || i.category === 'protein')
-                  .slice(0, 12)
-                  .map((i) => (
-                    <button
-                      key={i.id}
-                      type="button"
-                      onClick={() =>
-                        setDisliked((prev) =>
-                          prev.includes(i.id) ? prev.filter((x) => x !== i.id) : [...prev, i.id]
-                        )
-                      }
-                      className={
-                        disliked.includes(i.id)
-                          ? 'rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800'
-                          : 'rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs'
-                      }
-                    >
-                      {i.name}
-                    </button>
-                  ))}
+                {CUISINES.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() =>
+                      setCuisines((prev) =>
+                        prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c]
+                      )
+                    }
+                    className={
+                      cuisines.includes(c)
+                        ? 'rounded-lg border border-emerald-800 bg-emerald-800 px-3 py-1.5 text-xs text-white'
+                        : 'rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs'
+                    }
+                  >
+                    {c}
+                  </button>
+                ))}
               </div>
             </div>
+
+            <div className="mt-6">
+              <MicroLabel>Spice level</MicroLabel>
+              <div className="mt-2">
+                <Segmented
+                  value={spiceLevel}
+                  onChange={setSpiceLevel}
+                  options={[
+                    { value: 'mild', label: 'Mild' },
+                    { value: 'medium', label: 'Medium' },
+                    { value: 'hot', label: 'Hot' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <label className="mt-6 block text-sm text-zinc-600">
+              Cook-time cap (prep + cook)
+              <span className="ml-2 font-mono tabular-nums text-zinc-900">
+                {cookTimeCap === 0 ? 'No cap' : `${cookTimeCap} min`}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={90}
+                step={5}
+                value={cookTimeCap}
+                onChange={(e) => setCookTimeCap(Number(e.target.value))}
+                className="mt-2 w-full accent-emerald-800"
+              />
+            </label>
+
             <div className="mt-6">
               <MicroLabel>Kitchen tools you have</MicroLabel>
               <div className="mt-2 flex flex-wrap gap-2">
@@ -473,8 +561,7 @@ function OnboardingFlow() {
               Schedule & weekly grocery budget
             </h1>
             <p className="mt-2 text-sm text-zinc-600">
-              How many days and meals should we plan, and what&apos;s your grocery budget for the
-              week?
+              How many days and meals should we plan, and what&apos;s your grocery budget?
             </p>
             <div className="mt-6 space-y-6">
               <div>
@@ -511,11 +598,16 @@ function OnboardingFlow() {
                 <input
                   type="range"
                   min={40}
-                  max={250}
+                  max={500}
+                  step={5}
                   value={budget}
                   onChange={(e) => setBudget(Number(e.target.value))}
                   className="mt-2 w-full accent-emerald-800"
                 />
+                <div className="mt-1 flex justify-between font-mono text-[10px] text-zinc-400">
+                  <span>$40</span>
+                  <span>$500+</span>
+                </div>
               </label>
             </div>
           </section>
@@ -532,15 +624,13 @@ function OnboardingFlow() {
           {step < 4 ? (
             <Button onClick={() => setStep((s) => s + 1)}>Continue</Button>
           ) : (
-            <Button onClick={runGenerate}>Build my meal plan</Button>
+            <Button onClick={() => void runGenerate()}>Build my meal plan</Button>
           )}
         </div>
       </main>
 
       <ModalShell open={logOpen} onClose={() => {}}>
-        <h2 className="font-display text-xl font-semibold tracking-tight">
-          Building your plan
-        </h2>
+        <h2 className="font-display text-xl font-semibold tracking-tight">Building your plan</h2>
         <div className="mt-4 h-1 overflow-hidden rounded-full bg-zinc-100">
           <div
             className="h-full bg-emerald-800 transition-all duration-150"
