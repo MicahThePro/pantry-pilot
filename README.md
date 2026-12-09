@@ -18,6 +18,12 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+### Microsoft sign-in (local)
+
+1. Copy `.env.example` to `.env.local` and adjust if needed.
+2. In Azure Portal, register the app as **Single-page application (SPA)** with redirect URI `http://localhost:3000` (must match `NEXT_PUBLIC_AZURE_REDIRECT_URI`).
+3. `npm run dev` — use **Sign in with Microsoft** in the header (auth code + PKCE via `@azure/msal-browser`; no client secret).
+
 ## Scripts
 
 - `npm run dev` — development server

@@ -9,6 +9,7 @@ import { MealPlanView } from '@/components/dashboard/MealPlanView';
 import { GroceryView } from '@/components/dashboard/GroceryView';
 import { BatchPrepView } from '@/components/dashboard/BatchPrepView';
 import { PantryView } from '@/components/dashboard/PantryView';
+import { MicrosoftAuthControl } from '@/components/auth/MicrosoftAuthControl';
 import { DevControlsBar } from '@/components/modals/DevControlsBar';
 import { PaywallModal } from '@/components/modals/PaywallModal';
 
@@ -67,6 +68,8 @@ export default function DashboardPage() {
               />
             </div>
           </div>
+          <div className="flex items-center gap-3">
+            <MicrosoftAuthControl />
           <button
             type="button"
             onClick={() => setPaywall(true)}
@@ -80,6 +83,7 @@ export default function DashboardPage() {
           >
             {trialLabel}
           </button>
+          </div>
         </div>
         <div className="border-t border-zinc-100 px-4 py-2 sm:hidden">
           <Segmented
