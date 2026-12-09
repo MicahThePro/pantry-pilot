@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { Inter, JetBrains_Mono, Plus_Jakarta_Sans } from 'next/font/google';
+import { AuthProvider } from '@/components/auth/AuthProvider';
 import { AppProvider } from '@/context/AppContext';
 import './globals.css';
 
@@ -33,7 +34,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body
         className={`${jakarta.variable} ${inter.variable} ${jetbrains.variable} min-h-screen bg-stone-50 text-zinc-900 antialiased`}
       >
-        <AppProvider>{children}</AppProvider>
+        <AppProvider>
+          <AuthProvider>{children}</AuthProvider>
+        </AppProvider>
       </body>
     </html>
   );
