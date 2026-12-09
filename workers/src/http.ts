@@ -82,10 +82,14 @@ export function setCookie(
   return parts.join('; ');
 }
 
-export function clearCookie(name: string, secure = false): string {
+export function clearCookie(
+  name: string,
+  secure = false,
+  sameSite: 'Lax' | 'Strict' | 'None' = 'Lax'
+): string {
   return setCookie(name, '', {
     maxAge: 0,
-    secure,
-    sameSite: 'Lax',
+    secure: secure || sameSite === 'None',
+    sameSite,
   });
 }

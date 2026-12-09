@@ -1,11 +1,15 @@
 /**
  * Free meal generation via Cloudflare Workers AI (no user API keys, no paid plans).
  * Uses the account's free Neuron allocation (binding — secrets stay off the client).
+ *
+ * Model note (Dec 2026): `@cf/meta/llama-3.1-8b-instruct` was removed from Workers AI
+ * (410 Gone / error 5028 as of 2026-05-30). Use a current free-tier model instead.
  */
 
 import type { Env } from '../types';
 
-export const WORKERS_AI_MODEL = '@cf/meta/llama-3.1-8b-instruct';
+/** Free-tier Workers AI text model with response_format support (Dec 2026 catalog). */
+export const WORKERS_AI_MODEL = '@cf/zai-org/glm-4.7-flash';
 
 /** Compact preference payload the Worker accepts from the Next app. */
 export interface GeneratePrefs {
@@ -176,7 +180,7 @@ const RECIPE_JSON_SCHEMA = {
     },
   },
   required: ['recipes'],
-} as const;
+};
 
 const KNOWN_INGREDIENT_HINT = `
 Prefer these ingredientId slugs when possible:
@@ -191,20 +195,26 @@ If you invent a new food, add it to "ingredients" with id (kebab-case), name, ai
 Units must be one of: g, oz, ml, cup, tbsp, tsp, unit, lb.
 `.trim();
 
-function buildPrompt(prefs: GeneratePrefs): { system: string; user: string } {
+function targetRecipeCount(prefs: GeneratePrefs): number {
   const days = prefs.daysToPrep ?? 5;
   const meals = prefs.mealsPerDay ?? 3;
   const slots = days * meals;
-  // Generate enough unique recipes for variety (+ a few extras for swaps)
-  const targetRecipes = Math.min(16, Math.max(8, Math.ceil(slots * 0.85) + 2));
+  // Keep output small enough for free-tier models + JSON mode (need ≥4 after normalize).
+  return Math.min(6, Math.max(4, Math.ceil(slots * 0.35) + 1));
+}
+
+function buildPrompt(prefs: GeneratePrefs, recipeCount: number): { system: string; user: string } {
+  const days = prefs.daysToPrep ?? 5;
+  const meals = prefs.mealsPerDay ?? 3;
 
   const system = [
-    'You are PantryPilot\'s meal planner.',
+    "You are PantryPilot's meal planner.",
     'Create practical batch-cook friendly recipes as JSON only.',
     'Respect diet, allergies, dislikes, cuisine, spice, cook-time, budget, equipment, and pantry.',
     'Favor ingredient overlap across recipes to reduce waste.',
     'Vary titles — do not repeat the same dish.',
     'Use plain language. No fitness jargon.',
+    'Keep ingredient lists short (3–7 items) and instructions to 3–5 steps.',
     KNOWN_INGREDIENT_HINT,
   ].join(' ');
 
@@ -215,7 +225,7 @@ function buildPrompt(prefs: GeneratePrefs): { system: string; user: string } {
 
   const user = JSON.stringify(
     {
-      task: `Generate ${targetRecipes} distinct meal-prep recipes covering breakfast/lunch/dinner${meals >= 4 ? '/snack' : ''}.`,
+      task: `Generate exactly ${recipeCount} distinct meal-prep recipes covering breakfast/lunch/dinner${meals >= 4 ? '/snack' : ''}.`,
       preferences: {
         goal: prefs.goal,
         dailyTargets: prefs.dailyTargets,
@@ -244,6 +254,7 @@ function buildPrompt(prefs: GeneratePrefs): { system: string; user: string } {
         'Macros should roughly fit dailyTargets / mealsPerDay.',
         'servingsPerBatch should be 3–6 for meal prep.',
         'ids must be unique kebab-case strings starting with ai-.',
+        `Return JSON with shape {"recipes":[...],"ingredients":[...]} and exactly ${recipeCount} recipes.`,
       ],
     },
     null,
@@ -262,6 +273,17 @@ function extractJsonObject(raw: unknown): unknown {
     }
     if (obj.response && typeof obj.response === 'object') {
       return obj.response;
+    }
+    // OpenAI-compatible chat completion shape from some Workers AI models.
+    const choices = obj.choices;
+    if (Array.isArray(choices) && choices[0] && typeof choices[0] === 'object') {
+      const message = (choices[0] as Record<string, unknown>).message;
+      if (message && typeof message === 'object') {
+        const content = (message as Record<string, unknown>).content;
+        if (typeof content === 'string' || (content && typeof content === 'object')) {
+          return extractJsonObject(content);
+        }
+      }
     }
   }
   if (typeof raw === 'string') {
@@ -394,31 +416,10 @@ function normalizeRecipe(raw: Record<string, unknown>, index: number): Generated
   };
 }
 
-export async function generateMealsWithWorkersAI(
-  env: Env,
-  prefs: GeneratePrefs
-): Promise<GenerateMealsResult> {
-  const log: string[] = [];
-  if (!env.AI) {
-    throw new Error('Workers AI binding is not configured');
-  }
-
-  const { system, user } = buildPrompt(prefs);
-  log.push(`Calling Workers AI (${WORKERS_AI_MODEL}) for preference-aware recipes…`);
-
-  const result = await env.AI.run(WORKERS_AI_MODEL, {
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ],
-    max_tokens: 4096,
-    temperature: 0.7,
-    response_format: {
-      type: 'json_schema',
-      json_schema: RECIPE_JSON_SCHEMA,
-    },
-  });
-
+function parseRecipesFromModel(result: unknown): {
+  recipes: GeneratedRecipe[];
+  ingredients: GeneratedIngredientStub[];
+} {
   const parsed = extractJsonObject(result) as Record<string, unknown>;
   const recipesRaw = Array.isArray(parsed.recipes) ? parsed.recipes : [];
   const recipes: GeneratedRecipe[] = [];
@@ -432,10 +433,6 @@ export async function generateMealsWithWorkersAI(
     if (seen.has(id)) id = `${id}-${i}`;
     seen.add(id);
     recipes.push({ ...recipe, id });
-  }
-
-  if (recipes.length < 4) {
-    throw new Error(`Workers AI returned too few recipes (${recipes.length})`);
   }
 
   const ingredientsRaw = Array.isArray(parsed.ingredients) ? parsed.ingredients : [];
@@ -459,11 +456,115 @@ export async function generateMealsWithWorkersAI(
     })
     .filter(Boolean) as GeneratedIngredientStub[];
 
-  log.push(`Workers AI produced ${recipes.length} recipes (${ingredients.length} extra ingredient stubs).`);
+  return { recipes, ingredients };
+}
+
+function formatAiError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const lower = message.toLowerCase();
+  if (
+    lower.includes('410') ||
+    lower.includes('gone') ||
+    lower.includes('5028') ||
+    lower.includes('model not found') ||
+    lower.includes('does not exist') ||
+    lower.includes('deprecated')
+  ) {
+    return `Workers AI model unavailable (${WORKERS_AI_MODEL}). Redeploy with a current catalog model. Original: ${message}`;
+  }
+  if (lower.includes('json mode') || lower.includes("couldn't be met")) {
+    return `Workers AI JSON Mode failed: ${message}`;
+  }
+  if (lower.includes('neuron') || lower.includes('429') || lower.includes('quota')) {
+    return `Workers AI quota/rate limit: ${message}. Check Cloudflare dashboard → Workers AI neuron usage.`;
+  }
+  if (lower.includes('403') || lower.includes('5035') || lower.includes('paid')) {
+    return `Workers AI plan restriction: ${message}. Confirm the model is allowed on your Workers plan.`;
+  }
+  return message;
+}
+
+type ResponseFormat =
+  | { type: 'json_schema'; json_schema: typeof RECIPE_JSON_SCHEMA }
+  | { type: 'json_object' };
+
+async function runModel(
+  env: Env,
+  system: string,
+  user: string,
+  responseFormat: ResponseFormat
+): Promise<unknown> {
+  const run = env.AI!.run.bind(env.AI) as (
+    model: string,
+    inputs: Record<string, unknown>
+  ) => Promise<unknown>;
+  return run(WORKERS_AI_MODEL, {
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+    // glm-4.7-flash prefers max_completion_tokens; keep max_tokens for older runtimes.
+    max_tokens: 6144,
+    max_completion_tokens: 6144,
+    temperature: 0.6,
+    response_format: responseFormat,
+  });
+}
+
+export async function generateMealsWithWorkersAI(
+  env: Env,
+  prefs: GeneratePrefs
+): Promise<GenerateMealsResult> {
+  const log: string[] = [];
+  if (!env.AI) {
+    throw new Error('Workers AI binding is not configured (missing AI in wrangler.jsonc)');
+  }
+
+  const recipeCount = targetRecipeCount(prefs);
+  const { system, user } = buildPrompt(prefs, recipeCount);
+  log.push(`Calling Workers AI (${WORKERS_AI_MODEL}) for ${recipeCount} preference-aware recipes…`);
+
+  let result: unknown;
+  try {
+    result = await runModel(env, system, user, {
+      type: 'json_schema',
+      json_schema: RECIPE_JSON_SCHEMA,
+    });
+  } catch (err) {
+    const first = formatAiError(err);
+    log.push(`json_schema attempt failed (${first}) — retrying with json_object…`);
+    try {
+      result = await runModel(env, system, user, { type: 'json_object' });
+    } catch (err2) {
+      throw new Error(formatAiError(err2));
+    }
+  }
+
+  let parsed: { recipes: GeneratedRecipe[]; ingredients: GeneratedIngredientStub[] };
+  try {
+    parsed = parseRecipesFromModel(result);
+  } catch (parseErr) {
+    // Schema mode sometimes returns non-JSON chatter; one more loose json_object pass.
+    log.push(`Parse failed (${parseErr instanceof Error ? parseErr.message : 'unknown'}) — retrying json_object…`);
+    try {
+      result = await runModel(env, system, user, { type: 'json_object' });
+      parsed = parseRecipesFromModel(result);
+    } catch (err2) {
+      throw new Error(formatAiError(err2));
+    }
+  }
+
+  if (parsed.recipes.length < 4) {
+    throw new Error(`Workers AI returned too few recipes (${parsed.recipes.length})`);
+  }
+
+  log.push(
+    `Workers AI produced ${parsed.recipes.length} recipes (${parsed.ingredients.length} extra ingredient stubs).`
+  );
 
   return {
-    recipes,
-    ingredients,
+    recipes: parsed.recipes,
+    ingredients: parsed.ingredients,
     source: 'workers-ai',
     model: WORKERS_AI_MODEL,
     log,
