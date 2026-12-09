@@ -72,7 +72,7 @@ export function DevControlsBar() {
           </div>
           <button
             type="button"
-            onClick={resetAll}
+            onClick={() => void resetAll()}
             className="w-full rounded-md border border-zinc-200 px-2 py-1.5 text-xs text-zinc-700 hover:bg-zinc-50"
           >
             Reset all data

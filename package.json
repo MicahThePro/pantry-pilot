@@ -6,7 +6,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "api:dev": "npm run dev --prefix workers",
+    "api:deploy": "npm run deploy --prefix workers",
+    "api:db:migrate:local": "npm run db:migrate:local --prefix workers",
+    "api:db:migrate:remote": "npm run db:migrate:remote --prefix workers",
+    "postinstall": "npm install --prefix workers"
   },
   "dependencies": {
     "@azure/msal-browser": "^5.31.1",

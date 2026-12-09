@@ -71,8 +71,7 @@ function DashboardShell() {
             <button
               type="button"
               onClick={() => {
-                signOut();
-                router.push('/signin');
+                void signOut().then(() => router.push('/signin'));
               }}
               className="rounded-full border border-zinc-200 px-3 py-1 text-xs text-zinc-600 hover:bg-zinc-50"
             >

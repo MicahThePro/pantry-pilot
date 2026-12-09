@@ -1,0 +1,438 @@
+import { hashPassword, hashToken, randomId, randomToken, verifyPassword } from './crypto';
+import {
+  createSession,
+  deleteSession,
+  deleteUserSessions,
+  emptyAccountState,
+  ensureAccountState,
+  findSessionByTokenHash,
+  findUserByEmail,
+  findUserById,
+  getAccountState,
+  insertUser,
+  patchAccountState,
+  resetAccountState,
+  saveAccountState,
+  toPublicUser,
+} from './db';
+import {
+  clearCookie,
+  error,
+  getCookie,
+  json,
+  readJson,
+  setCookie,
+  withCors,
+} from './http';
+import {
+  DEFAULT_SUBSCRIPTION,
+  SESSION_COOKIE,
+  SESSION_TTL_SECONDS,
+  type AccountState,
+  type Env,
+  type MeResponse,
+  type SubscriptionState,
+} from './types';
+
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function isSecureRequest(request: Request): boolean {
+  const url = new URL(request.url);
+  return url.protocol === 'https:';
+}
+
+function requireSecret(env: Env): string | null {
+  const secret = env.SESSION_SECRET?.trim();
+  return secret ? secret : null;
+}
+
+async function createSessionCookie(
+  env: Env,
+  request: Request,
+  userId: string
+): Promise<string> {
+  const secret = requireSecret(env);
+  if (!secret) throw new Error('SESSION_SECRET is not configured');
+
+  const token = randomToken(32);
+  const tokenHash = await hashToken(token, secret);
+  const expires = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
+  await createSession(env, {
+    id: randomId(),
+    userId,
+    tokenHash,
+    expiresAt: expires,
+  });
+  return setCookie(SESSION_COOKIE, token, {
+    maxAge: SESSION_TTL_SECONDS,
+    httpOnly: true,
+    secure: isSecureRequest(request),
+    sameSite: 'Lax',
+    path: '/',
+  });
+}
+
+async function authenticate(
+  env: Env,
+  request: Request
+): Promise<{ userId: string; email: string; name: string; sessionId: string } | null> {
+  const secret = requireSecret(env);
+  if (!secret) return null;
+  const token = getCookie(request, SESSION_COOKIE);
+  if (!token) return null;
+  const tokenHash = await hashToken(token, secret);
+  const session = await findSessionByTokenHash(env, tokenHash);
+  if (!session) return null;
+  if (new Date(session.expires_at).getTime() < Date.now()) {
+    await deleteSession(env, session.id);
+    return null;
+  }
+  return {
+    userId: session.user_id,
+    email: session.email,
+    name: session.name,
+    sessionId: session.id,
+  };
+}
+
+function applyTrialDay(subscription: SubscriptionState, day: number): SubscriptionState {
+  if (day <= 0) {
+    return { ...subscription, trialDaysRemaining: 30, tier: 'TRIAL' };
+  }
+  if (day >= 31) {
+    return { ...subscription, trialDaysRemaining: 0, tier: 'EXPIRED' };
+  }
+  const remaining = Math.max(0, 30 - (day - 1));
+  return {
+    ...subscription,
+    trialDaysRemaining: remaining,
+    tier: remaining <= 0 ? 'EXPIRED' : 'TRIAL',
+  };
+}
+
+async function handle(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const method = request.method.toUpperCase();
+
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: 204 });
+  }
+
+  if (!requireSecret(env)) {
+    return error('SERVER_MISCONFIGURED: set SESSION_SECRET in .dev.vars or wrangler secrets', 500);
+  }
+
+  if (method === 'GET' && path === '/health') {
+    return json({ ok: true, service: 'pantrypilot-api' });
+  }
+
+  // ── Auth ─────────────────────────────────────────────────────────────
+  if (method === 'POST' && path === '/auth/signup') {
+    const body = await readJson<{ name?: string; email?: string; password?: string }>(request);
+    if (!body) return error('Invalid JSON body');
+    const name = (body.name ?? '').trim();
+    const email = normalizeEmail(body.email ?? '');
+    const password = body.password ?? '';
+    if (!name) return error('Enter your name.');
+    if (!email || !email.includes('@')) return error('Enter a valid email.');
+    if (password.length < 6) return error('Password must be at least 6 characters.');
+
+    const existing = await findUserByEmail(env, email);
+    if (existing) {
+      return error('An account with this email already exists. Sign in instead.', 409);
+    }
+
+    const { hash, salt } = await hashPassword(password);
+    const userId = randomId();
+    await insertUser(env, {
+      id: userId,
+      email,
+      name,
+      passwordHash: hash,
+      passwordSalt: salt,
+    });
+    // Fresh accounts: empty plan until onboarding generates one.
+    await ensureAccountState(env, userId);
+
+    const cookie = await createSessionCookie(env, request, userId);
+    const user = { id: userId, email, name };
+    const state = emptyAccountState();
+    const payload: MeResponse = { user, state };
+    const res = json(payload, { status: 201 });
+    res.headers.append('Set-Cookie', cookie);
+    return res;
+  }
+
+  if (method === 'POST' && path === '/auth/signin') {
+    const body = await readJson<{ email?: string; password?: string }>(request);
+    if (!body) return error('Invalid JSON body');
+    const email = normalizeEmail(body.email ?? '');
+    const password = body.password ?? '';
+    if (!email || !password) return error('Enter your email and password.');
+
+    const user = await findUserByEmail(env, email);
+    if (!user || !(await verifyPassword(password, user.password_salt, user.password_hash))) {
+      return error('Email or password is incorrect.', 401);
+    }
+
+    await deleteUserSessions(env, user.id);
+    const cookie = await createSessionCookie(env, request, user.id);
+    const state = await getAccountState(env, user.id);
+    const payload: MeResponse = { user: toPublicUser(user), state };
+    const res = json(payload);
+    res.headers.append('Set-Cookie', cookie);
+    return res;
+  }
+
+  if (method === 'POST' && path === '/auth/signout') {
+    const auth = await authenticate(env, request);
+    if (auth) await deleteSession(env, auth.sessionId);
+    const res = json({ ok: true });
+    res.headers.append('Set-Cookie', clearCookie(SESSION_COOKIE, isSecureRequest(request)));
+    return res;
+  }
+
+  if (method === 'GET' && path === '/auth/me') {
+    const auth = await authenticate(env, request);
+    if (!auth) return error('Not signed in.', 401);
+    const user = await findUserById(env, auth.userId);
+    if (!user) return error('Not signed in.', 401);
+    const state = await getAccountState(env, user.id);
+    const payload: MeResponse = { user: toPublicUser(user), state };
+    return json(payload);
+  }
+
+  // Everything below requires auth
+  const auth = await authenticate(env, request);
+  if (!auth) return error('Not signed in.', 401);
+
+  if (method === 'GET' && path === '/state') {
+    const state = await getAccountState(env, auth.userId);
+    return json({ state });
+  }
+
+  if (method === 'PUT' && path === '/state') {
+    const body = await readJson<{ state?: Partial<AccountState> }>(request);
+    if (!body?.state || typeof body.state !== 'object') return error('Expected { state }');
+    const state = await patchAccountState(env, auth.userId, body.state);
+    return json({ state });
+  }
+
+  if (method === 'GET' && path === '/profile') {
+    const state = await getAccountState(env, auth.userId);
+    return json({ profile: state.profile });
+  }
+
+  if (method === 'PUT' && path === '/profile') {
+    const body = await readJson<{ profile?: unknown }>(request);
+    if (!('profile' in (body ?? {}))) return error('Expected { profile }');
+    const state = await patchAccountState(env, auth.userId, { profile: body!.profile ?? null });
+    return json({ profile: state.profile });
+  }
+
+  if (method === 'GET' && path === '/meal-plan') {
+    const state = await getAccountState(env, auth.userId);
+    return json({
+      dayPlans: state.dayPlans,
+      onboardingComplete: state.onboardingComplete,
+    });
+  }
+
+  if (method === 'PUT' && path === '/meal-plan') {
+    const body = await readJson<{
+      dayPlans?: unknown[];
+      onboardingComplete?: boolean;
+      subscription?: Partial<SubscriptionState>;
+      profile?: unknown;
+      checkedGroceryIds?: string[];
+    }>(request);
+    if (!body || !Array.isArray(body.dayPlans)) return error('Expected { dayPlans: [] }');
+    const patch: Partial<AccountState> = {
+      dayPlans: body.dayPlans,
+    };
+    if (typeof body.onboardingComplete === 'boolean') {
+      patch.onboardingComplete = body.onboardingComplete;
+    }
+    if (body.profile !== undefined) patch.profile = body.profile;
+    if (Array.isArray(body.checkedGroceryIds)) patch.checkedGroceryIds = body.checkedGroceryIds;
+    if (body.subscription) {
+      const current = await getAccountState(env, auth.userId);
+      patch.subscription = { ...current.subscription, ...body.subscription };
+    }
+    const state = await patchAccountState(env, auth.userId, patch);
+    return json({
+      dayPlans: state.dayPlans,
+      onboardingComplete: state.onboardingComplete,
+      subscription: state.subscription,
+    });
+  }
+
+  if (method === 'GET' && path === '/pantry') {
+    const state = await getAccountState(env, auth.userId);
+    const profile = state.profile as { pantryInventory?: unknown } | null;
+    return json({ pantryInventory: profile?.pantryInventory ?? [] });
+  }
+
+  if (method === 'PUT' && path === '/pantry') {
+    const body = await readJson<{ pantryInventory?: unknown[] }>(request);
+    if (!body || !Array.isArray(body.pantryInventory)) {
+      return error('Expected { pantryInventory: [] }');
+    }
+    const current = await getAccountState(env, auth.userId);
+    const profile =
+      current.profile && typeof current.profile === 'object'
+        ? { ...(current.profile as Record<string, unknown>), pantryInventory: body.pantryInventory }
+        : { pantryInventory: body.pantryInventory };
+    const state = await patchAccountState(env, auth.userId, { profile });
+    return json({
+      pantryInventory: (state.profile as { pantryInventory?: unknown })?.pantryInventory ?? [],
+    });
+  }
+
+  if (method === 'GET' && path === '/grocery/checked') {
+    const state = await getAccountState(env, auth.userId);
+    return json({
+      checkedGroceryIds: state.checkedGroceryIds,
+      customGroceryItems: state.customGroceryItems,
+    });
+  }
+
+  if (method === 'PUT' && path === '/grocery/checked') {
+    const body = await readJson<{
+      checkedGroceryIds?: string[];
+      customGroceryItems?: unknown[];
+    }>(request);
+    if (!body) return error('Invalid JSON body');
+    const patch: Partial<AccountState> = {};
+    if (Array.isArray(body.checkedGroceryIds)) patch.checkedGroceryIds = body.checkedGroceryIds;
+    if (Array.isArray(body.customGroceryItems)) patch.customGroceryItems = body.customGroceryItems;
+    if (!Object.keys(patch).length) {
+      return error('Expected checkedGroceryIds and/or customGroceryItems');
+    }
+    const state = await patchAccountState(env, auth.userId, patch);
+    return json({
+      checkedGroceryIds: state.checkedGroceryIds,
+      customGroceryItems: state.customGroceryItems,
+    });
+  }
+
+  if (method === 'GET' && path === '/subscription') {
+    const state = await getAccountState(env, auth.userId);
+    return json({
+      subscription: state.subscription,
+      trialCardVerified: state.trialCardVerified,
+    });
+  }
+
+  if (method === 'PUT' && path === '/subscription') {
+    const body = await readJson<{
+      subscription?: Partial<SubscriptionState>;
+      trialCardVerified?: boolean;
+    }>(request);
+    if (!body) return error('Invalid JSON body');
+    const current = await getAccountState(env, auth.userId);
+    const patch: Partial<AccountState> = {};
+    if (body.subscription) {
+      patch.subscription = { ...current.subscription, ...body.subscription };
+    }
+    if (typeof body.trialCardVerified === 'boolean') {
+      patch.trialCardVerified = body.trialCardVerified;
+    }
+    const state = await patchAccountState(env, auth.userId, patch);
+    return json({
+      subscription: state.subscription,
+      trialCardVerified: state.trialCardVerified,
+    });
+  }
+
+  if (method === 'POST' && path === '/subscription/activate-trial') {
+    const state = await patchAccountState(env, auth.userId, {
+      trialCardVerified: true,
+      subscription: {
+        ...DEFAULT_SUBSCRIPTION,
+        ...(await getAccountState(env, auth.userId)).subscription,
+        tier: 'TRIAL',
+        trialDaysRemaining: 30,
+      },
+    });
+    return json({
+      subscription: state.subscription,
+      trialCardVerified: state.trialCardVerified,
+    });
+  }
+
+  if (method === 'POST' && path === '/subscription/simulate-day') {
+    const body = await readJson<{ day?: number }>(request);
+    const day = body?.day;
+    if (day !== 1 && day !== 28 && day !== 31) return error('Expected day: 1 | 28 | 31');
+    const current = await getAccountState(env, auth.userId);
+    const subscription = applyTrialDay(current.subscription, day);
+    const state = await patchAccountState(env, auth.userId, { subscription });
+    return json({ subscription: state.subscription });
+  }
+
+  if (method === 'POST' && path === '/subscription/activate-pro') {
+    const body = await readJson<{ plan?: 'monthly' | 'annual' }>(request);
+    if (body?.plan !== 'monthly' && body?.plan !== 'annual') {
+      return error('Expected plan: monthly | annual');
+    }
+    const current = await getAccountState(env, auth.userId);
+    const state = await patchAccountState(env, auth.userId, {
+      subscription: {
+        ...current.subscription,
+        tier: 'PRO_ACTIVE',
+        trialDaysRemaining: 0,
+        plan: body.plan,
+      },
+    });
+    return json({ subscription: state.subscription });
+  }
+
+  if (method === 'POST' && path === '/state/reset') {
+    const state = await resetAccountState(env, auth.userId);
+    return json({ state });
+  }
+
+  if (method === 'PUT' && path === '/state/full') {
+    // Full replace used by generatePlan / loadDemo.
+    const body = await readJson<{ state?: AccountState }>(request);
+    if (!body?.state) return error('Expected { state }');
+    const incoming = body.state;
+    const next: AccountState = {
+      profile: incoming.profile ?? null,
+      dayPlans: Array.isArray(incoming.dayPlans) ? incoming.dayPlans : [],
+      checkedGroceryIds: Array.isArray(incoming.checkedGroceryIds)
+        ? incoming.checkedGroceryIds
+        : [],
+      customGroceryItems: Array.isArray(incoming.customGroceryItems)
+        ? incoming.customGroceryItems
+        : [],
+      subscription: {
+        ...DEFAULT_SUBSCRIPTION,
+        ...(incoming.subscription ?? {}),
+      },
+      onboardingComplete: Boolean(incoming.onboardingComplete),
+      trialCardVerified: Boolean(incoming.trialCardVerified),
+      demoPersona: incoming.demoPersona ?? null,
+    };
+    const state = await saveAccountState(env, auth.userId, next);
+    return json({ state });
+  }
+
+  return error('Not found', 404);
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    try {
+      const response = await handle(request, env);
+      return withCors(env, request, response);
+    } catch (err) {
+      console.error('Unhandled worker error', err);
+      return withCors(env, request, error('Internal server error', 500));
+    }
+  },
+};

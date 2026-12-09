@@ -40,3 +40,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Cloudflare Workers / Wrangler
+workers/.wrangler
+workers/.dev.vars
+workers/node_modules

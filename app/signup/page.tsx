@@ -28,10 +28,10 @@ export default function SignUpPage() {
     router.replace('/onboarding');
   }, [hydrated, session, trialCardVerified, onboardingComplete, dayPlans.length, router]);
 
-  function onSubmit(e: FormEvent) {
+  async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError('');
-    const result = signUp({ name, email, password });
+    const result = await signUp({ name, email, password });
     if (!result.ok) {
       setError(result.error);
       return;
@@ -52,7 +52,7 @@ export default function SignUpPage() {
   return (
     <AuthCard
       title="Create your account"
-      subtitle="Sign up to start your free trial. This is a demo login — nothing is sent to a real server."
+      subtitle="Sign up to start your free trial. Your account is stored in Cloudflare D1 via the PantryPilot API."
       footer={
         <>
           Already have an account?{' '}

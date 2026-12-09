@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -17,8 +18,7 @@ import {
   generateMealPlan,
 } from '@/lib/mealEngine';
 import {
-  clearSession,
-  loadSession,
+  fetchSession,
   signIn as authSignIn,
   signOut as authSignOut,
   signUp as authSignUp,
@@ -26,12 +26,15 @@ import {
   type AuthSession,
 } from '@/lib/auth';
 import {
+  apiActivatePro,
+  apiActivateTrial,
+  apiPutFullState,
+  apiResetState,
+  apiSimulateTrialDay,
+} from '@/lib/api';
+import {
   DEMO_PERSONAS,
-  applyTrialDay,
   emptyState,
-  loadState,
-  resetState as resetStorage,
-  saveState,
   type DemoPersonaId,
 } from '@/lib/storage';
 import { normalizeToIngredientDefault } from '@/lib/unitConverter';
@@ -74,11 +77,11 @@ interface AppContextValue {
   loadDemo: (persona?: DemoPersonaId) => void;
   simulateTrialDay: (day: 1 | 28 | 31) => void;
   activatePro: (plan: 'monthly' | 'annual') => void;
-  startFreeTrial: () => void;
-  signUp: (input: { name: string; email: string; password: string }) => AuthResult;
-  signIn: (input: { email: string; password: string }) => AuthResult;
-  signOut: () => void;
-  resetAll: () => void;
+  startFreeTrial: () => Promise<void>;
+  signUp: (input: { name: string; email: string; password: string }) => Promise<AuthResult>;
+  signIn: (input: { email: string; password: string }) => Promise<AuthResult>;
+  signOut: () => Promise<void>;
+  resetAll: () => Promise<void>;
   setOnboardingComplete: (v: boolean) => void;
   locked: boolean;
 }
@@ -112,17 +115,51 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppPersistedState>(emptyState);
   const [calculationLog, setCalculationLog] = useState<string[]>([]);
   const [batchCompleted, setBatchCompleted] = useState<Set<string>>(new Set());
+  const skipNextPersist = useRef(true);
+  const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const queuePersist = useCallback((next: AppPersistedState) => {
+    if (!session) return;
+    if (persistTimer.current) clearTimeout(persistTimer.current);
+    persistTimer.current = setTimeout(() => {
+      void apiPutFullState(next);
+    }, 350);
+  }, [session]);
 
   useEffect(() => {
-    setState(loadState());
-    setSession(loadSession());
-    setHydrated(true);
+    let cancelled = false;
+    void (async () => {
+      const result = await fetchSession();
+      if (cancelled) return;
+      if (result.ok && result.session && result.state) {
+        skipNextPersist.current = true;
+        setSession(result.session);
+        setState(result.state);
+      } else {
+        setSession(null);
+        setState(emptyState());
+      }
+      setHydrated(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
     if (!hydrated) return;
-    saveState(state);
-  }, [state, hydrated]);
+    if (skipNextPersist.current) {
+      skipNextPersist.current = false;
+      return;
+    }
+    queuePersist(state);
+  }, [state, hydrated, queuePersist]);
+
+  useEffect(() => {
+    return () => {
+      if (persistTimer.current) clearTimeout(persistTimer.current);
+    };
+  }, []);
 
   const derived = useMemo(
     () => recomputeDerived(state.dayPlans, state.profile),
@@ -317,10 +354,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const simulateTrialDay = useCallback((day: 1 | 28 | 31) => {
-    setState((prev) => ({
-      ...prev,
-      subscription: applyTrialDay(prev.subscription, day),
-    }));
+    void (async () => {
+      const result = await apiSimulateTrialDay(day);
+      if (result.ok) {
+        setState((cur) => ({ ...cur, subscription: result.data.subscription }));
+      }
+    })();
   }, []);
 
   const activatePro = useCallback((plan: 'monthly' | 'annual') => {
@@ -333,9 +372,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
         plan,
       },
     }));
+    void apiActivatePro(plan);
   }, []);
 
-  const startFreeTrial = useCallback(() => {
+  const startFreeTrial = useCallback(async () => {
+    const result = await apiActivateTrial();
+    if (result.ok) {
+      skipNextPersist.current = true;
+      setState((prev) => ({
+        ...prev,
+        trialCardVerified: result.data.trialCardVerified,
+        subscription: result.data.subscription,
+      }));
+      return;
+    }
+    // Optimistic local fallback if API briefly unavailable after signup.
     setState((prev) => ({
       ...prev,
       trialCardVerified: true,
@@ -348,32 +399,50 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signUp = useCallback(
-    (input: { name: string; email: string; password: string }): AuthResult => {
-      const result = authSignUp(input);
-      if (result.ok) setSession(result.session);
+    async (input: { name: string; email: string; password: string }): Promise<AuthResult> => {
+      const result = await authSignUp(input);
+      if (result.ok) {
+        skipNextPersist.current = true;
+        setSession(result.session);
+        setState(result.state);
+      }
       return result;
     },
     []
   );
 
-  const signIn = useCallback((input: { email: string; password: string }): AuthResult => {
-    const result = authSignIn(input);
-    if (result.ok) setSession(result.session);
+  const signIn = useCallback(async (input: { email: string; password: string }): Promise<AuthResult> => {
+    const result = await authSignIn(input);
+    if (result.ok) {
+      skipNextPersist.current = true;
+      setSession(result.session);
+      setState(result.state);
+    }
     return result;
   }, []);
 
-  const signOut = useCallback(() => {
-    authSignOut();
+  const signOut = useCallback(async () => {
+    if (persistTimer.current) clearTimeout(persistTimer.current);
+    await authSignOut();
+    skipNextPersist.current = true;
     setSession(null);
-  }, []);
-
-  const resetAll = useCallback(() => {
+    setState(emptyState());
     setBatchCompleted(new Set());
     setCalculationLog([]);
-    clearSession();
-    setSession(null);
-    setState(resetStorage());
   }, []);
+
+  const resetAll = useCallback(async () => {
+    if (persistTimer.current) clearTimeout(persistTimer.current);
+    await authSignOut();
+    if (session) {
+      await apiResetState().catch(() => undefined);
+    }
+    skipNextPersist.current = true;
+    setBatchCompleted(new Set());
+    setCalculationLog([]);
+    setSession(null);
+    setState(emptyState());
+  }, [session]);
 
   const setOnboardingComplete = useCallback(
     (v: boolean) => {

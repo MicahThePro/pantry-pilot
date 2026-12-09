@@ -31,14 +31,14 @@ function TrialForm() {
     router.replace('/onboarding');
   }, [trialCardVerified, onboardingComplete, dayPlans.length, router]);
 
-  function onSubmit(e: FormEvent) {
+  async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError('');
     if (!isCardFormComplete({ name, card, expiry, cvc })) {
       setError('Enter a complete card name, number, expiry, and CVC to continue.');
       return;
     }
-    startFreeTrial();
+    await startFreeTrial();
     // AuthGate + effect route to onboarding/dashboard once trialCardVerified flips.
   }
 
@@ -52,8 +52,7 @@ function TrialForm() {
           <button
             type="button"
             onClick={() => {
-              signOut();
-              router.push('/signin');
+              void signOut().then(() => router.push('/signin'));
             }}
             className="text-xs text-zinc-500 hover:text-zinc-900"
           >
