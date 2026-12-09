@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Leaf, Scale } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { MicrosoftAuthControl } from '@/components/auth/MicrosoftAuthControl';
 import { Button, MicroLabel } from '@/components/ui';
 import { formatAmount } from '@/lib/unitConverter';
 
@@ -38,13 +39,17 @@ export default function LandingPage() {
             <a href="#pricing" className="hover:text-zinc-900">
               Pricing
             </a>
+            <MicrosoftAuthControl />
             <Link href="/onboarding">
               <Button>Start 30-Day Free Trial</Button>
             </Link>
           </nav>
-          <Link href="/onboarding" className="md:hidden">
-            <Button className="px-3 py-2 text-xs">Free Trial</Button>
-          </Link>
+          <div className="flex items-center gap-2 md:hidden">
+            <MicrosoftAuthControl />
+            <Link href="/onboarding">
+              <Button className="px-3 py-2 text-xs">Free Trial</Button>
+            </Link>
+          </div>
         </div>
       </header>
 
