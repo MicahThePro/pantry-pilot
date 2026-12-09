@@ -1,6 +1,7 @@
 import { getIngredient } from '@/data/ingredients';
 import { getRecipe } from '@/data/recipes';
-import { listAllRecipes, resolveIngredient } from '@/lib/catalog';
+import { listAllRecipes, registerRecipes, resolveIngredient } from '@/lib/catalog';
+import { ensureRecipeMacros, sanitizeProfileTargets } from '@/lib/nutrition';
 import {
   estimatePriceUSD,
   formatAmount,
@@ -29,8 +30,11 @@ export interface GenerateMealPlanOptions {
 }
 
 function recipePool(profile: UserProfile, options?: GenerateMealPlanOptions): Recipe[] {
-  if (options?.recipes?.length) return options.recipes;
-  return listAllRecipes(profile);
+  const raw = options?.recipes?.length ? options.recipes : listAllRecipes(profile);
+  // Guarantee AI / generative recipes never enter scoring / UI with 0 kcal / 0g P/F.
+  const fixed = raw.map((r) => ensureRecipeMacros(r));
+  registerRecipes(fixed);
+  return fixed;
 }
 
 function totalCookMins(recipe: Recipe): number {
@@ -151,10 +155,11 @@ function synergyScore(
 }
 
 function macroBudgetFit(recipe: Recipe, profile: UserProfile, mealsPerDay: number): number {
-  const calTarget = profile.dailyTargets.calories / mealsPerDay;
-  const proteinTarget = profile.dailyTargets.protein / mealsPerDay;
+  const meals = Math.max(1, mealsPerDay || 3);
+  const calTarget = Math.max(1, profile.dailyTargets.calories / meals);
+  const proteinTarget = Math.max(1, profile.dailyTargets.protein / meals);
   const calDelta = Math.abs(recipe.macrosPerServing.calories - calTarget) / calTarget;
-  const proteinDelta = Math.abs(recipe.macrosPerServing.protein - proteinTarget) / Math.max(proteinTarget, 1);
+  const proteinDelta = Math.abs(recipe.macrosPerServing.protein - proteinTarget) / proteinTarget;
   let score = 100 - calDelta * 50 - proteinDelta * 40;
 
   const cost = recipe.ingredients.reduce(
@@ -236,7 +241,11 @@ export function generateMealPlan(
   options?: GenerateMealPlanOptions
 ): MealEngineResult {
   const log: string[] = [];
+  profile = sanitizeProfileTargets(profile);
   const corpus = recipePool(profile, options);
+  log.push(
+    `Daily targets: ${profile.dailyTargets.calories} kcal / ${profile.dailyTargets.protein}g P / ${profile.dailyTargets.carbs}g C / ${profile.dailyTargets.fat}g F`
+  );
   log.push(
     `Filtering ${corpus.length} recipes by diet, dislikes, equipment, cook-time, and preferences…`
   );

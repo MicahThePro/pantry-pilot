@@ -5,6 +5,7 @@
  */
 
 import { INGREDIENTS } from '@/data/ingredients';
+import { computeMacrosPerServing, sanitizeProfileTargets } from '@/lib/nutrition';
 import type {
   DietaryTag,
   Ingredient,
@@ -205,26 +206,6 @@ function spiceAdj(level: UserProfile['spiceLevel']): string {
   return 'medium-heat';
 }
 
-function macroFor(
-  profile: UserProfile,
-  mealType: MealType
-): Recipe['macrosPerServing'] {
-  const meals = profile.mealsPerDay || 3;
-  const cal = profile.dailyTargets.calories / meals;
-  const protein = profile.dailyTargets.protein / meals;
-  const carbs = profile.dailyTargets.carbs / meals;
-  const fat = profile.dailyTargets.fat / meals;
-  const factor =
-    mealType === 'breakfast' ? 0.9 : mealType === 'snack' ? 0.55 : mealType === 'dinner' ? 1.1 : 1;
-  return {
-    calories: Math.round(cal * factor),
-    protein: Math.round(protein * factor),
-    carbs: Math.round(carbs * factor),
-    fat: Math.round(fat * factor),
-    fiber: Math.round(8 * factor),
-  };
-}
-
 function buildRecipe(opts: {
   index: number;
   mealType: MealType;
@@ -308,6 +289,8 @@ function buildRecipe(opts: {
       : ['Oven', 'Stovetop', 'Skillet'];
 
   const id = `ai-gen-${opts.mealType}-${opts.index}-${opts.protein.id}-${opts.base.id}`.slice(0, 64);
+  const servingsPerBatch = opts.profile.cookingStyle === 'strict-batch' ? 5 : 4;
+  const macrosPerServing = computeMacrosPerServing(ingredients, servingsPerBatch);
 
   return {
     id,
@@ -317,7 +300,7 @@ function buildRecipe(opts: {
     cuisine: opts.cuisine,
     prepTimeMins,
     cookTimeMins: Math.max(5, cookTimeMins),
-    servingsPerBatch: opts.profile.cookingStyle === 'strict-batch' ? 5 : 4,
+    servingsPerBatch,
     dietaryTags: Array.from(tags),
     equipment,
     storage: {
@@ -325,7 +308,7 @@ function buildRecipe(opts: {
       freezerFriendly: opts.mealType !== 'breakfast' || opts.protein.id !== 'eggs',
       reheatInstructions: 'Microwave covered until hot, stirring once.',
     },
-    macrosPerServing: macroFor(opts.profile, opts.mealType),
+    macrosPerServing,
     ingredients,
     instructions: [
       {
@@ -358,6 +341,7 @@ function ensureIngredientExists(id: string): Ingredient | null {
  */
 export function generateRecipesFromPreferences(profile: UserProfile, seedExtra = ''): PlannerResult {
   const log: string[] = [];
+  profile = sanitizeProfileTargets(profile);
   const seed = hashSeed(
     [
       profile.goal,
@@ -484,9 +468,16 @@ export function generateRecipesFromPreferences(profile: UserProfile, seedExtra =
       );
       recipe.ingredients = recipe.ingredients.filter((ref) => known.has(ref.ingredientId));
     }
+    // Recompute after drops so P/C/F/kcal match the final ingredient list.
+    recipe.macrosPerServing = computeMacrosPerServing(
+      recipe.ingredients,
+      recipe.servingsPerBatch
+    );
   }
 
-  log.push(`Generative planner created ${recipes.length} unique recipes.`);
+  log.push(
+    `Generative planner created ${recipes.length} unique recipes with ingredient-based macros.`
+  );
   return { recipes, ingredients, log, source: 'generative-planner' };
 }
 

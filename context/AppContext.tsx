@@ -23,6 +23,7 @@ import {
   generateBatchTimeline,
   generateMealPlan,
 } from '@/lib/mealEngine';
+import { sanitizeProfileTargets } from '@/lib/nutrition';
 import {
   fetchSession,
   signIn as authSignIn,
@@ -69,6 +70,8 @@ interface AppContextValue {
   onboardingComplete: boolean;
   trialCardVerified: boolean;
   calculationLog: string[];
+  /** Last plan generation path: workers-ai | generative-planner | tiny-static-fallback */
+  mealPlanSource: string | null;
   weeklyCostUSD: number;
   wasteEfficiencyPct: number;
   setProfile: (p: UserProfile) => void;
@@ -123,6 +126,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [state, setState] = useState<AppPersistedState>(emptyState);
   const [calculationLog, setCalculationLog] = useState<string[]>([]);
+  const [mealPlanSource, setMealPlanSource] = useState<string | null>(null);
   const [batchCompleted, setBatchCompleted] = useState<Set<string>>(new Set());
   const skipNextPersist = useRef(true);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -142,9 +146,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (cancelled) return;
       if (result.ok && result.session && result.state) {
         skipNextPersist.current = true;
-        hydrateCatalogFromProfile(result.state.profile);
+        const hydratedState = result.state.profile
+          ? {
+              ...result.state,
+              profile: sanitizeProfileTargets(result.state.profile),
+            }
+          : result.state;
+        hydrateCatalogFromProfile(hydratedState.profile);
+        // Repair zero macros on catalog recipes restored from D1.
+        if (hydratedState.profile?.catalogRecipes?.length) {
+          const { ensureRecipeMacros } = await import('@/lib/nutrition');
+          const { registerRecipes } = await import('@/lib/catalog');
+          const fixed = hydratedState.profile.catalogRecipes.map((r) => ensureRecipeMacros(r));
+          registerRecipes(fixed);
+          hydratedState.profile = {
+            ...hydratedState.profile,
+            catalogRecipes: fixed,
+          };
+        }
         setSession(result.session);
-        setState(result.state);
+        setState(hydratedState);
       } else {
         setSession(null);
         setState(emptyState());
@@ -194,7 +215,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const base = profileOverride ?? state.profile;
       if (!base) return [];
 
-      const normalized: UserProfile = {
+      const normalized = sanitizeProfileTargets({
         ...base,
         allergies: base.allergies ?? [],
         householdSize: base.householdSize ?? 1,
@@ -203,11 +224,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         cuisinePreferences: base.cuisinePreferences ?? [],
         spiceLevel: base.spiceLevel ?? 'medium',
         cookTimeCapMins: base.cookTimeCapMins ?? 45,
-      };
+      });
 
       hydrateCatalogFromProfile(normalized);
       const aiPool = await fetchAiMealPool(normalized);
 
+      // AI / generative recipes only — engines handle scoring, grocery, batch, macros.
+      const result = generateMealPlan(normalized, { recipes: aiPool.recipes });
+
+      // Re-snapshot after mealEngine re-registers ingredient-based macros.
       const profile: UserProfile = {
         ...normalized,
         catalogIngredients: snapshotCatalogIngredients(),
@@ -215,8 +240,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       hydrateCatalogFromProfile(profile);
 
-      // AI / generative recipes only — engines handle scoring, grocery, batch, macros.
-      const result = generateMealPlan(profile, { recipes: aiPool.recipes });
       const saved = result.grocery.reduce((s, g) => s + g.moneySavedUSD, 0);
       const waste = estimateWastePreventedLbs(result.grocery);
       const meals = result.dayPlans.reduce((s, d) => s + d.meals.length, 0);
@@ -226,6 +249,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...result.calculationLog,
       ];
       setCalculationLog(calculationLog);
+      setMealPlanSource(aiPool.source);
       setBatchCompleted(new Set());
       setState((prev) => ({
         ...prev,
@@ -247,7 +271,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setProfile = useCallback(
     (p: UserProfile) => {
-      persist({ profile: p });
+      persist({ profile: sanitizeProfileTargets(p) });
     },
     [persist]
   );
@@ -375,6 +399,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     hydrateCatalogFromProfile(demo.profile);
     const log = generateMealPlan(demo.profile);
     setCalculationLog(log.calculationLog);
+    setMealPlanSource('catalog');
     setBatchCompleted(new Set());
     setState({
       ...emptyState(),
@@ -439,8 +464,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const applyAuthResult = useCallback((result: Extract<AuthResult, { ok: true }>) => {
     skipNextPersist.current = true;
+    const next = result.state.profile
+      ? { ...result.state, profile: sanitizeProfileTargets(result.state.profile) }
+      : result.state;
+    hydrateCatalogFromProfile(next.profile);
     setSession(result.session);
-    setState(result.state);
+    setState(next);
   }, []);
 
   const signUp = useCallback(
@@ -475,6 +504,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setState(emptyState());
     setBatchCompleted(new Set());
     setCalculationLog([]);
+    setMealPlanSource(null);
   }, []);
 
   const resetAll = useCallback(async () => {
@@ -486,6 +516,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     skipNextPersist.current = true;
     setBatchCompleted(new Set());
     setCalculationLog([]);
+    setMealPlanSource(null);
     setSession(null);
     setState(emptyState());
   }, [session]);
@@ -510,6 +541,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     onboardingComplete: state.onboardingComplete,
     trialCardVerified: state.trialCardVerified,
     calculationLog,
+    mealPlanSource,
     weeklyCostUSD: derived.weeklyCostUSD,
     wasteEfficiencyPct: derived.wasteEfficiencyPct,
     setProfile,

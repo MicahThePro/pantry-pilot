@@ -1,5 +1,6 @@
 import { INGREDIENT_MAP } from '@/data/ingredients';
 import { slugifyFoodName } from '@/lib/catalog';
+import { ensureRecipeMacros, macrosAreUsable } from '@/lib/nutrition';
 import type {
   DietaryTag,
   GroceryAisle,
@@ -206,11 +207,11 @@ export function normalizeGeneratedRecipes(recipes: RawGeneratedRecipe[]): Recipe
         reheatInstructions: raw.storage?.reheatInstructions || 'Microwave until hot.',
       },
       macrosPerServing: {
-        calories: Math.max(50, Number(raw.macrosPerServing?.calories) || 450),
-        protein: Math.max(1, Number(raw.macrosPerServing?.protein) || 30),
-        carbs: Math.max(1, Number(raw.macrosPerServing?.carbs) || 40),
-        fat: Math.max(1, Number(raw.macrosPerServing?.fat) || 15),
-        fiber: Math.max(0, Number(raw.macrosPerServing?.fiber) || 6),
+        calories: Number(raw.macrosPerServing?.calories),
+        protein: Number(raw.macrosPerServing?.protein),
+        carbs: Number(raw.macrosPerServing?.carbs),
+        fat: Number(raw.macrosPerServing?.fat),
+        fiber: Number(raw.macrosPerServing?.fiber),
       },
       ingredients: raw.ingredients.map((ref) => ({
         ingredientId: slugifyFoodName(ref.ingredientId),
@@ -235,5 +236,18 @@ export function normalizeGeneratedRecipes(recipes: RawGeneratedRecipe[]): Recipe
     });
   });
 
-  return out;
+  // Recompute from ingredients when the model returns zeros / nonsense macros.
+  return out.map((recipe) => {
+    const ensured = ensureRecipeMacros(recipe);
+    if (!macrosAreUsable(recipe.macrosPerServing) && macrosAreUsable(ensured.macrosPerServing)) {
+      return ensured;
+    }
+    if (!macrosAreUsable(ensured.macrosPerServing)) {
+      return {
+        ...ensured,
+        macrosPerServing: { calories: 450, protein: 30, carbs: 40, fat: 15, fiber: 6 },
+      };
+    }
+    return ensured;
+  });
 }

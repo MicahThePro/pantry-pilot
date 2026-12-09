@@ -10,6 +10,7 @@ import {
 } from '@/lib/ai/normalizeGenerated';
 import { apiGenerateMeals } from '@/lib/api';
 import { registerIngredients, registerRecipes } from '@/lib/catalog';
+import { ensureRecipeMacros, sanitizeProfileTargets } from '@/lib/nutrition';
 import type { Ingredient, Recipe, UserProfile } from '@/types';
 
 export interface AiMealPoolResult {
@@ -57,16 +58,20 @@ function prefsPayload(profile: UserProfile) {
  */
 export async function fetchAiMealPool(profile: UserProfile): Promise<AiMealPoolResult> {
   const log: string[] = [];
+  profile = sanitizeProfileTargets(profile);
   log.push('AI meal path: sending full preferences to Worker (Workers AI free tier)…');
+  log.push(
+    `Using daily targets ${profile.dailyTargets.calories} kcal / ${profile.dailyTargets.protein}g protein.`
+  );
 
   const remote = await apiGenerateMeals(prefsPayload(profile));
   if (remote.ok && remote.data.recipes?.length) {
     const rawRecipes = remote.data.recipes as RawGeneratedRecipe[];
     const rawIngredients = (remote.data.ingredients ?? []) as RawGeneratedIngredient[];
-    const recipes = normalizeGeneratedRecipes(rawRecipes);
     const ingredients = normalizeGeneratedIngredients(rawIngredients, rawRecipes);
+    registerIngredients(ingredients);
+    const recipes = normalizeGeneratedRecipes(rawRecipes).map((r) => ensureRecipeMacros(r));
     if (recipes.length >= 4) {
-      registerIngredients(ingredients);
       registerRecipes(recipes);
       log.push(...(remote.data.log ?? []));
       log.push(`Using ${recipes.length} Workers AI recipes (source=${remote.data.source}).`);
@@ -87,10 +92,11 @@ export async function fetchAiMealPool(profile: UserProfile): Promise<AiMealPoolR
   const planned = generateRecipesFromPreferences(profile);
   log.push(...planned.log);
   if (planned.recipes.length >= 4) {
+    const recipes = planned.recipes.map((r) => ensureRecipeMacros(r));
     registerIngredients(planned.ingredients);
-    registerRecipes(planned.recipes);
+    registerRecipes(recipes);
     return {
-      recipes: planned.recipes,
+      recipes,
       ingredients: planned.ingredients,
       source: 'generative-planner',
       log,
@@ -98,7 +104,7 @@ export async function fetchAiMealPool(profile: UserProfile): Promise<AiMealPoolR
   }
 
   log.push('Generative planner failed mid-flow — tiny static offline fallback.');
-  const tiny = tinyStaticFallbackPool(profile);
+  const tiny = tinyStaticFallbackPool(profile).map((r) => ensureRecipeMacros(r));
   registerRecipes(tiny);
   return {
     recipes: tiny,

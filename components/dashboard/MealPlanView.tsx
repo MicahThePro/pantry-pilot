@@ -4,13 +4,17 @@ import { useMemo, useState } from 'react';
 import { useApp } from '@/context/AppContext';
 import { getRecipe } from '@/data/recipes';
 import { recipeCostPerServing } from '@/lib/mealEngine';
+import {
+  detectMealPlanSource,
+  mealPlanSourceLabel,
+} from '@/lib/nutrition';
 import type { MealSlot } from '@/types';
 import { Button, MicroLabel, Segmented } from '@/components/ui';
 import { RecipeDetailDrawer } from '@/components/modals/RecipeDetailDrawer';
 import { MealSwapDrawer } from '@/components/modals/MealSwapDrawer';
 
 export function MealPlanView() {
-  const { profile, dayPlans, weeklyCostUSD, updateMealSlot, locked } = useApp();
+  const { profile, dayPlans, weeklyCostUSD, updateMealSlot, locked, mealPlanSource } = useApp();
   const [dayIndex, setDayIndex] = useState(0);
   const [showAll, setShowAll] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -46,9 +50,20 @@ export function MealPlanView() {
   }
 
   const targets = profile.dailyTargets;
+  const source =
+    mealPlanSource ||
+    detectMealPlanSource(dayPlans.flatMap((d) => d.meals.map((m) => m.recipeId)));
 
   return (
     <div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-zinc-500">
+          Plan built with{' '}
+          <span className="font-medium text-zinc-700">{mealPlanSourceLabel(source)}</span>
+          {source === 'generative-planner' ? ' (Worker AI offline / fallback)' : null}
+          {source === 'workers-ai' ? ' (Cloudflare free Neurons)' : null}
+        </p>
+      </div>
       <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white">
         <div className="flex min-w-[640px] divide-x divide-zinc-200">
           {(
