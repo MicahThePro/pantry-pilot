@@ -28,7 +28,11 @@ import {
   withCors,
 } from './http';
 import { verifyMicrosoftIdToken } from './microsoft';
-import { generateMealsWithWorkersAI, type GeneratePrefs } from './meals/generate';
+import {
+  WORKERS_AI_MODEL,
+  generateMealsWithWorkersAI,
+  type GeneratePrefs,
+} from './meals/generate';
 import {
   DEFAULT_SUBSCRIPTION,
   SESSION_COOKIE,
@@ -54,6 +58,20 @@ function requireSecret(env: Env): string | null {
   return secret ? secret : null;
 }
 
+function cookieSameSite(request: Request): 'Lax' | 'None' {
+  // Cross-origin SPA → workers.dev needs SameSite=None; Secure so credentials work.
+  const origin = request.headers.get('Origin');
+  if (!origin) return 'Lax';
+  try {
+    const reqOrigin = new URL(request.url).origin;
+    const browserOrigin = new URL(origin).origin;
+    if (browserOrigin !== reqOrigin) return 'None';
+  } catch {
+    /* ignore bad Origin */
+  }
+  return 'Lax';
+}
+
 async function createSessionCookie(
   env: Env,
   request: Request,
@@ -71,11 +89,13 @@ async function createSessionCookie(
     tokenHash,
     expiresAt: expires,
   });
+  const sameSite = cookieSameSite(request);
+  const secure = isSecureRequest(request) || sameSite === 'None';
   return setCookie(SESSION_COOKIE, token, {
     maxAge: SESSION_TTL_SECONDS,
     httpOnly: true,
-    secure: isSecureRequest(request),
-    sameSite: 'Lax',
+    secure,
+    sameSite,
     path: '/',
   });
 }
@@ -132,7 +152,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
   }
 
   if (method === 'GET' && path === '/health') {
-    return json({ ok: true, service: 'pantrypilot-api' });
+    return json({
+      ok: true,
+      service: 'pantrypilot-api',
+      aiBinding: Boolean(env.AI),
+      aiModel: WORKERS_AI_MODEL,
+    });
   }
 
   // ── Auth ─────────────────────────────────────────────────────────────
@@ -253,7 +278,11 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const auth = await authenticate(env, request);
     if (auth) await deleteSession(env, auth.sessionId);
     const res = json({ ok: true });
-    res.headers.append('Set-Cookie', clearCookie(SESSION_COOKIE, isSecureRequest(request)));
+    const sameSite = cookieSameSite(request);
+    res.headers.append(
+      'Set-Cookie',
+      clearCookie(SESSION_COOKIE, isSecureRequest(request) || sameSite === 'None', sameSite)
+    );
     return res;
   }
 

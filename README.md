@@ -18,7 +18,7 @@ Plan generation does **not** rely on a big static recipe database or paid LLM ke
 
 | Layer | What it does | Cost / keys |
 |-------|----------------|-------------|
-| **Primary** — `POST /meals/generate` on the Worker | Cloudflare Workers AI (`@cf/meta/llama-3.1-8b-instruct`) with JSON schema; receives full preferences (diet, allergies, dislikes, cuisines, spice, budget, cook time, household, goals, pantry) and returns a fresh recipe pool | Cloudflare free Neuron allocation (binding — nothing on the client) |
+| **Primary** — `POST /meals/generate` on the Worker | Cloudflare Workers AI (`@cf/zai-org/glm-4.7-flash`) with JSON schema (+ `json_object` retry); receives full preferences (diet, allergies, dislikes, cuisines, spice, budget, cook time, household, goals, pantry) and returns a fresh recipe pool | Cloudflare free Neuron allocation (binding — nothing on the client) |
 | **Fallback** — `lib/ai/generativePlanner.ts` | Preference-aware deterministic generative planner (builds recipes from ingredient templates; not sampling the static DB) | Fully offline / free |
 | **Tiny last resort** | Small static slice only if generation fails mid-flow | Free |
 
@@ -157,13 +157,22 @@ Auth uses **PBKDF2-SHA256** password hashes (Web Crypto) and an **HttpOnly** `pp
 
 ### Workers AI binding
 
-`workers/wrangler.jsonc` includes `"ai": { "binding": "AI" }`. After pulling this branch, **redeploy the Worker** so production gets `/meals/generate` + the AI binding:
+`workers/wrangler.jsonc` includes `"ai": { "binding": "AI" }`. Model: `@cf/zai-org/glm-4.7-flash` (free-tier catalog model). Older `@cf/meta/llama-3.1-8b-instruct` was **removed** from Workers AI (410 Gone) — redeploy after pulling this fix.
 
 ```bash
 npm run api:deploy
 ```
 
 Local `npm run api:dev` uses the same binding (requires Wrangler login for real model calls). Without it, the app automatically uses the on-device generative planner.
+
+#### Cloudflare dashboard steps (Micah)
+
+1. **Workers AI access** — Cloudflare Dashboard → **AI** → **Workers AI**. Accept terms / enable Workers AI on the account if prompted. Free plan includes **10,000 Neurons/day**.
+2. **Confirm binding** — after `wrangler deploy`, open the `pantrypilot-api` Worker → **Settings** → **Bindings** and verify `AI` is listed.
+3. **CORS for your frontend** — set `vars.CORS_ORIGIN` in `workers/wrangler.jsonc` to your real frontend origin(s), comma-separated (e.g. `http://localhost:3000,https://your-app.example.com`), then redeploy. Credentialed browser calls fail without a matching origin.
+4. **Frontend API URL** — set `NEXT_PUBLIC_API_URL` to `https://pantrypilot-api.<subdomain>.workers.dev` and rebuild the Next app.
+5. **Smoke check** — `GET /health` should return `{ "aiBinding": true, "aiModel": "@cf/zai-org/glm-4.7-flash", ... }`. After signup, **Build my meal plan** should show *Plan built with Workers AI (Cloudflare free Neurons)*, not the on-device fallback.
+6. **If still falling back** — Dashboard → Workers AI → usage/errors (neuron quota, 429, model 403 paid-only). Browser Network tab: `POST /meals/generate` should be `200` with `source: "workers-ai"`.
 
 ## Microsoft sign-in (alongside email/password)
 

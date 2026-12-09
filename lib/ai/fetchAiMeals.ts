@@ -74,6 +74,7 @@ export async function fetchAiMealPool(profile: UserProfile): Promise<AiMealPoolR
     if (recipes.length >= 4) {
       registerRecipes(recipes);
       log.push(...(remote.data.log ?? []));
+      if (remote.data.model) log.push(`Workers AI model: ${remote.data.model}`);
       log.push(`Using ${recipes.length} Workers AI recipes (source=${remote.data.source}).`);
       return {
         recipes,
@@ -82,11 +83,14 @@ export async function fetchAiMealPool(profile: UserProfile): Promise<AiMealPoolR
         log,
       };
     }
-    log.push('Workers AI response too small after normalize — trying generative planner.');
-  } else {
     log.push(
-      `Workers AI unavailable (${remote.ok ? 'empty' : remote.error}) — using generative planner.`
+      `Workers AI response too small after normalize (${recipes.length}) — trying generative planner.`
     );
+  } else {
+    const detail = remote.ok
+      ? 'empty recipe list'
+      : `HTTP ${remote.status}: ${remote.error}`;
+    log.push(`Workers AI unavailable (${detail}) — using generative planner.`);
   }
 
   const planned = generateRecipesFromPreferences(profile);
