@@ -4,12 +4,21 @@ import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthCard } from '@/components/auth/AuthCard';
+import { AuthDivider, MicrosoftSignInButton } from '@/components/auth/MicrosoftSignInButton';
 import { Button, Input, MicroLabel } from '@/components/ui';
 import { useApp } from '@/context/AppContext';
 
 export default function SignUpPage() {
   const router = useRouter();
-  const { hydrated, session, trialCardVerified, onboardingComplete, dayPlans, signUp } = useApp();
+  const {
+    hydrated,
+    session,
+    trialCardVerified,
+    onboardingComplete,
+    dayPlans,
+    signUp,
+    signInWithMicrosoft,
+  } = useApp();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -52,7 +61,7 @@ export default function SignUpPage() {
   return (
     <AuthCard
       title="Create your account"
-      subtitle="Sign up to start your free trial. Your account is stored in Cloudflare D1 via the PantryPilot API."
+      subtitle="Sign up with email and password or Microsoft. Your account is stored in Cloudflare D1 via the PantryPilot API."
       footer={
         <>
           Already have an account?{' '}
@@ -62,44 +71,48 @@ export default function SignUpPage() {
         </>
       }
     >
-      <form onSubmit={onSubmit} className="space-y-4">
-        <div>
-          <MicroLabel>Name</MicroLabel>
-          <Input
-            className="mt-1"
-            autoComplete="name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Alex Rivera"
-          />
-        </div>
-        <div>
-          <MicroLabel>Email</MicroLabel>
-          <Input
-            className="mt-1"
-            type="email"
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@example.com"
-          />
-        </div>
-        <div>
-          <MicroLabel>Password</MicroLabel>
-          <Input
-            className="mt-1"
-            type="password"
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="At least 6 characters"
-          />
-        </div>
-        {error ? <p className="text-sm text-amber-800">{error}</p> : null}
-        <Button type="submit" className="w-full">
-          Create account
-        </Button>
-      </form>
+      <div className="space-y-4">
+        <MicrosoftSignInButton onSignIn={signInWithMicrosoft} label="Sign up with Microsoft" />
+        <AuthDivider />
+        <form onSubmit={onSubmit} className="space-y-4">
+          <div>
+            <MicroLabel>Name</MicroLabel>
+            <Input
+              className="mt-1"
+              autoComplete="name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Alex Rivera"
+            />
+          </div>
+          <div>
+            <MicroLabel>Email</MicroLabel>
+            <Input
+              className="mt-1"
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+            />
+          </div>
+          <div>
+            <MicroLabel>Password</MicroLabel>
+            <Input
+              className="mt-1"
+              type="password"
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="At least 6 characters"
+            />
+          </div>
+          {error ? <p className="text-sm text-amber-800">{error}</p> : null}
+          <Button type="submit" className="w-full">
+            Create account with email
+          </Button>
+        </form>
+      </div>
     </AuthCard>
   );
 }

@@ -62,6 +62,15 @@ export async function findUserById(env: Env, id: string): Promise<UserRow | null
   return env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<UserRow>();
 }
 
+export async function findUserByMicrosoftOid(
+  env: Env,
+  microsoftOid: string
+): Promise<UserRow | null> {
+  return env.DB.prepare('SELECT * FROM users WHERE microsoft_oid = ?')
+    .bind(microsoftOid)
+    .first<UserRow>();
+}
+
 export async function insertUser(
   env: Env,
   user: {
@@ -70,13 +79,49 @@ export async function insertUser(
     name: string;
     passwordHash: string;
     passwordSalt: string;
+    microsoftOid?: string | null;
   }
 ): Promise<void> {
   await env.DB.prepare(
-    `INSERT INTO users (id, email, name, password_hash, password_salt)
-     VALUES (?, ?, ?, ?, ?)`
+    `INSERT INTO users (id, email, name, password_hash, password_salt, microsoft_oid)
+     VALUES (?, ?, ?, ?, ?, ?)`
   )
-    .bind(user.id, user.email, user.name, user.passwordHash, user.passwordSalt)
+    .bind(
+      user.id,
+      user.email,
+      user.name,
+      user.passwordHash,
+      user.passwordSalt,
+      user.microsoftOid ?? null
+    )
+    .run();
+}
+
+/** SSO-only accounts use empty password hash/salt placeholders (not usable for password login). */
+export function isPasswordLoginEnabled(user: UserRow): boolean {
+  return Boolean(user.password_hash && user.password_salt);
+}
+
+export async function linkMicrosoftOid(
+  env: Env,
+  userId: string,
+  microsoftOid: string,
+  name?: string
+): Promise<void> {
+  if (name?.trim()) {
+    await env.DB.prepare(
+      `UPDATE users SET microsoft_oid = ?, name = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       WHERE id = ?`
+    )
+      .bind(microsoftOid, name.trim(), userId)
+      .run();
+    return;
+  }
+  await env.DB.prepare(
+    `UPDATE users SET microsoft_oid = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     WHERE id = ?`
+  )
+    .bind(microsoftOid, userId)
     .run();
 }
 

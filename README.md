@@ -8,7 +8,8 @@ Precision custom meal prep, batch-cooking, and zero-waste grocery optimization.
 - Tailwind CSS v4
 - Lucide React icons
 - Client-side meal engine (`unitConverter`, `mealEngine`)
-- **Cloudflare Workers + D1** API for email/password auth and account persistence (profile, meal plan, pantry, grocery checks, trial)
+- **Cloudflare Workers + D1** API for email/password + Microsoft Entra SSO and account persistence (profile, meal plan, pantry, grocery checks, trial)
+- **MSAL (auth code + PKCE)** on signup/signin; Worker verifies ID tokens and issues `pp_session` cookies
 
 ## Run locally (Next + Worker)
 
@@ -120,6 +121,7 @@ Rebuild/redeploy the Next app after changing `NEXT_PUBLIC_API_URL`.
 |--------|------|--------|
 | POST | `/auth/signup` | `{ name, email, password }` → session cookie + empty state |
 | POST | `/auth/signin` | `{ email, password }` |
+| POST | `/auth/microsoft` | `{ idToken }` from MSAL → verify Entra JWT, link/create D1 user, set session cookie |
 | POST | `/auth/signout` | Clears session |
 | GET | `/auth/me` | Current user + account state |
 | GET/PUT | `/profile` | Onboarding profile |
@@ -132,12 +134,56 @@ Rebuild/redeploy the Next app after changing `NEXT_PUBLIC_API_URL`.
 
 Auth uses **PBKDF2-SHA256** password hashes (Web Crypto) and an **HttpOnly** `pp_session` cookie (HMAC’d token stored in D1).
 
-## Microsoft sign-in (optional)
+## Microsoft sign-in (alongside email/password)
 
-Email/password against the Worker is the primary account path. MSAL remains available if configured:
+Both **email/password** and **Microsoft Entra (MSAL)** are first-class. Microsoft login verifies the ID token on the Worker, then **links or creates** a D1 user and sets the same HttpOnly `pp_session` cookie.
 
-1. Set `NEXT_PUBLIC_AZURE_CLIENT_ID` (and related vars) in `.env.local`.
-2. Register the SPA redirect URI in Azure Portal.
+### 1. Azure app registration
+
+1. Azure Portal → **Microsoft Entra ID** → **App registrations** → **New registration**
+2. Name: e.g. `PantryPilot`
+3. Supported account types: match your audience (single tenant, or multitenant + personal)
+4. Redirect URI: platform **Single-page application (SPA)** → `http://localhost:3000` (add production URLs later)
+5. Overview → copy **Application (client) ID**
+6. (Optional) Authentication → enable ID tokens if prompted for your SPA setup
+7. API permissions: Microsoft Graph `openid`, `profile`, `email`, `User.Read` (delegated) — admin consent if required
+
+No client secret is needed (public SPA + PKCE).
+
+### 2. Frontend env (`.env.local`)
+
+Copy from `.env.example`:
+
+| Variable | Purpose |
+|----------|---------|
+| `NEXT_PUBLIC_AZURE_CLIENT_ID` | Application (client) ID |
+| `NEXT_PUBLIC_AZURE_AUTHORITY` | `https://login.microsoftonline.com/common` or `.../{tenant-id}` |
+| `NEXT_PUBLIC_AZURE_REDIRECT_URI` | Must match an SPA redirect URI (default `http://localhost:3000`) |
+
+If `NEXT_PUBLIC_AZURE_CLIENT_ID` is empty, Microsoft buttons stay hidden; email/password still works.
+
+### 3. Worker env (`workers/.dev.vars` or Wrangler secrets/vars)
+
+| Variable | Purpose |
+|----------|---------|
+| `AZURE_CLIENT_ID` | **Same** client ID as the frontend (required to verify ID tokens) |
+| `AZURE_TENANT_ID` | Tenant GUID, or `common` / `organizations` / `consumers` (default `common`) |
+| `AZURE_AUTHORITY` | Optional; used to derive tenant if `AZURE_TENANT_ID` is unset |
+
+```bash
+cp workers/.dev.vars.example workers/.dev.vars
+# fill AZURE_CLIENT_ID (+ tenant) then:
+npm run api:db:migrate:local   # applies microsoft_oid migration
+npm run api:dev
+```
+
+Production: set `AZURE_CLIENT_ID` as a Worker var/secret (same value as the public client ID — it is not a secret, but keep tenant config with the API).
+
+### 4. Account linking behavior
+
+- New Microsoft login → creates a D1 user (SSO-only until they also set a password via email signup on a different path)
+- Existing email/password account with the same email → **links** `microsoft_oid` and signs into that account
+- Already-linked Microsoft OID → signs in and restores D1 state
 
 ## Product flows
 

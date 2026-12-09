@@ -9,8 +9,8 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { AccountInfo } from '@azure/msal-browser';
-import { loginRequest } from '@/lib/auth/msalConfig';
+import { useApp } from '@/context/AppContext';
+import { completeMicrosoftAuth, isMicrosoftAuthConfigured } from '@/lib/auth';
 import { getMsalErrorMessage } from '@/lib/auth/msalErrors';
 import { getMsalInstance } from '@/lib/auth/msalClient';
 import type { AuthAccount } from '@/lib/auth/types';
@@ -21,32 +21,28 @@ interface AuthContextValue {
   account: AuthAccount | null;
   error: string | null;
   clearError: () => void;
-  signIn: () => Promise<void>;
-  signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function mapAccount(account: AccountInfo | null): AuthAccount | null {
-  if (!account) return null;
-  return {
-    name: account.name ?? null,
-    email: account.username ?? null,
-  };
-}
-
-function isClientIdConfigured(): boolean {
-  return Boolean(process.env.NEXT_PUBLIC_AZURE_CLIENT_ID?.trim());
-}
-
+/**
+ * Initializes MSAL and completes Worker session exchange after a redirect-based Microsoft login.
+ * Popup SSO on signup/signin goes through AppContext.signInWithMicrosoft instead.
+ */
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const configured = isClientIdConfigured();
+  const configured = isMicrosoftAuthConfigured();
+  const { hydrated, session, applyAuthResult } = useApp();
   const [ready, setReady] = useState(!configured);
   const [account, setAccount] = useState<AuthAccount | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!configured) return;
+    if (!configured) {
+      setReady(true);
+      return;
+    }
+    // Wait for Worker session hydrate so we don't double-exchange over an existing cookie.
+    if (!hydrated) return;
 
     let cancelled = false;
     const msal = getMsalInstance();
@@ -56,10 +52,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await msal.initialize();
         const result = await msal.handleRedirectPromise();
         if (cancelled) return;
-        const active = result?.account ?? msal.getActiveAccount() ?? msal.getAllAccounts()[0] ?? null;
-        if (active) {
-          msal.setActiveAccount(active);
-          setAccount(mapAccount(active));
+
+        if (result?.account) {
+          msal.setActiveAccount(result.account);
+          setAccount({
+            name: result.account.name ?? null,
+            email: result.account.username ?? null,
+          });
+        }
+
+        // If MSAL redirect returned an ID token and we don't have a Worker session yet, exchange it.
+        if (result?.idToken && !session) {
+          const auth = await completeMicrosoftAuth(result.idToken);
+          if (cancelled) return;
+          if (auth.ok) {
+            applyAuthResult(auth);
+          } else {
+            setError(auth.error);
+          }
+        } else {
+          const active = result?.account ?? msal.getActiveAccount() ?? msal.getAllAccounts()[0] ?? null;
+          if (active) {
+            msal.setActiveAccount(active);
+            setAccount({
+              name: active.name ?? null,
+              email: active.username ?? null,
+            });
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -75,36 +94,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [configured]);
+    // Bootstrap once after AppContext hydration; ignore later session flips.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configured, hydrated]);
 
   const clearError = useCallback(() => setError(null), []);
-
-  const signIn = useCallback(async () => {
-    if (!configured) {
-      setError('Microsoft sign-in is not configured (missing NEXT_PUBLIC_AZURE_CLIENT_ID).');
-      return;
-    }
-    setError(null);
-    try {
-      const msal = getMsalInstance();
-      await msal.loginRedirect(loginRequest);
-    } catch (err) {
-      setError(getMsalErrorMessage(err));
-    }
-  }, [configured]);
-
-  const signOut = useCallback(async () => {
-    if (!configured) return;
-    setError(null);
-    try {
-      const msal = getMsalInstance();
-      const active = msal.getActiveAccount();
-      await msal.logoutRedirect(active ? { account: active } : undefined);
-      setAccount(null);
-    } catch (err) {
-      setError(getMsalErrorMessage(err));
-    }
-  }, [configured]);
 
   const value = useMemo(
     () => ({
@@ -113,10 +107,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       account,
       error,
       clearError,
-      signIn,
-      signOut,
     }),
-    [ready, configured, account, error, clearError, signIn, signOut]
+    [ready, configured, account, error, clearError]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
