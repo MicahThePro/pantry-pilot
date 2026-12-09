@@ -8,8 +8,9 @@ import {
   type ApiUser,
 } from '@/lib/api';
 import { getMsalInstance } from '@/lib/auth/msalClient';
-import { loginRequest } from '@/lib/auth/msalConfig';
+import { getRedirectUri, loginRequest } from '@/lib/auth/msalConfig';
 import { getMsalErrorMessage } from '@/lib/auth/msalErrors';
+import { ensureMsalRedirectHandled } from '@/lib/auth/msalRedirect';
 import type { AppPersistedState } from '@/types';
 
 export interface AuthSession {
@@ -101,8 +102,13 @@ export async function signInWithMicrosoft(): Promise<AuthResult> {
 
   try {
     const msal = getMsalInstance();
-    await msal.initialize();
-    const result = await msal.loginPopup(loginRequest);
+    // Required before interactive APIs; also clears any stale redirect state.
+    await ensureMsalRedirectHandled();
+    const result = await msal.loginPopup({
+      ...loginRequest,
+      // Popup must return to a page that runs the MSAL v5 redirect bridge.
+      redirectUri: getRedirectUri(),
+    });
     if (result.account) {
       msal.setActiveAccount(result.account);
     }

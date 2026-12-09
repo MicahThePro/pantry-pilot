@@ -1,6 +1,11 @@
-import type { Configuration } from '@azure/msal-browser';
+import type { Configuration, PopupRequest } from '@azure/msal-browser';
 
 const DEFAULT_AUTHORITY = 'https://login.microsoftonline.com/common';
+/**
+ * Azure SPA redirect URI for local dev.
+ * Prefer registering `http://localhost:3000/redirect` (MSAL v5 bridge page).
+ * `http://localhost:3000` still works: root layout hops `#code=...` → `/redirect`.
+ */
 const DEFAULT_REDIRECT_URI = 'http://localhost:3000';
 
 function requireClientId(): string {
@@ -13,10 +18,13 @@ function requireClientId(): string {
   return clientId;
 }
 
+export function getRedirectUri(): string {
+  return process.env.NEXT_PUBLIC_AZURE_REDIRECT_URI?.trim() || DEFAULT_REDIRECT_URI;
+}
+
 /** MSAL configuration sourced from environment variables (see `.env.example`). */
 export function getMsalConfig(): Configuration {
-  const redirectUri =
-    process.env.NEXT_PUBLIC_AZURE_REDIRECT_URI?.trim() || DEFAULT_REDIRECT_URI;
+  const redirectUri = getRedirectUri();
 
   return {
     auth: {
@@ -32,7 +40,7 @@ export function getMsalConfig(): Configuration {
 }
 
 /** Scopes for sign-in (openid profile via ID token; User.Read optional for Graph). */
-export const loginRequest = {
+export const loginRequest: PopupRequest = {
   scopes: ['openid', 'profile', 'email', 'User.Read'],
 };
 
