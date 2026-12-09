@@ -7,11 +7,14 @@ import { AuthCard } from '@/components/auth/AuthCard';
 import { AuthDivider, MicrosoftSignInButton } from '@/components/auth/MicrosoftSignInButton';
 import { Button, Input, MicroLabel } from '@/components/ui';
 import { useApp } from '@/context/AppContext';
+import { nextPathAfterAuth, SIGN_UP_PATH } from '@/lib/auth/routing';
 
 export default function SignInPage() {
   const router = useRouter();
   const {
-    hydrated,
+    authStatus,
+    authError,
+    refreshSession,
     session,
     trialCardVerified,
     onboardingComplete,
@@ -24,17 +27,22 @@ export default function SignInPage() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!hydrated || !session) return;
-    if (!trialCardVerified) {
-      router.replace('/trial');
-      return;
-    }
-    if (onboardingComplete || dayPlans.length > 0) {
-      router.replace('/dashboard');
-      return;
-    }
-    router.replace('/onboarding');
-  }, [hydrated, session, trialCardVerified, onboardingComplete, dayPlans.length, router]);
+    if (authStatus !== 'authenticated' || !session) return;
+    router.replace(
+      nextPathAfterAuth({
+        trialCardVerified,
+        onboardingComplete,
+        dayPlansLength: dayPlans.length,
+      })
+    );
+  }, [
+    authStatus,
+    session,
+    trialCardVerified,
+    onboardingComplete,
+    dayPlans.length,
+    router,
+  ]);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -44,18 +52,34 @@ export default function SignInPage() {
       setError(result.error);
       return;
     }
-    // Effect routes based on trial + onboarding state once session is set.
+    // Effect routes from authStatus once session is set.
   }
 
-  if (!hydrated) {
+  if (authStatus === 'loading') {
     return (
       <div className="flex min-h-screen items-center justify-center text-sm text-zinc-500">
-        Loading…
+        Checking session…
       </div>
     );
   }
 
-  if (session) return null;
+  if (authStatus === 'error') {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 px-4 text-center text-sm text-zinc-600">
+        <p>Couldn’t reach the API to verify your session.</p>
+        {authError ? <p className="max-w-md font-mono text-xs text-zinc-500">{authError}</p> : null}
+        <button
+          type="button"
+          className="rounded-lg bg-emerald-800 px-4 py-2 text-sm text-white hover:bg-emerald-900"
+          onClick={() => void refreshSession()}
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (authStatus === 'authenticated' && session) return null;
 
   return (
     <AuthCard
@@ -64,7 +88,7 @@ export default function SignInPage() {
       footer={
         <>
           New here?{' '}
-          <Link href="/signup" className="font-medium text-emerald-800 hover:underline">
+          <Link href={SIGN_UP_PATH} className="font-medium text-emerald-800 hover:underline">
             Create an account
           </Link>
         </>

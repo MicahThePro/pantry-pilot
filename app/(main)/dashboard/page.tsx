@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/context/AppContext';
 import { AuthGate } from '@/components/auth/AuthGate';
+import { SIGN_IN_PATH } from '@/lib/auth/routing';
 import { Segmented } from '@/components/ui';
 import { MealPlanView } from '@/components/dashboard/MealPlanView';
 import { GroceryView } from '@/components/dashboard/GroceryView';
@@ -71,7 +72,7 @@ function DashboardShell() {
             <button
               type="button"
               onClick={() => {
-                void signOut().then(() => router.push('/signin'));
+                void signOut().then(() => router.push(SIGN_IN_PATH));
               }}
               className="rounded-full border border-zinc-200 px-3 py-1 text-xs text-zinc-600 hover:bg-zinc-50"
             >

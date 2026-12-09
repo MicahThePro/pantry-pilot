@@ -4,6 +4,11 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-09",
   "compatibility_flags": ["nodejs_compat"],
+  // Bind localhost (not only 127.0.0.1) so SPA at http://localhost:3000 stays same-site.
+  "dev": {
+    "ip": "localhost",
+    "port": 8787
+  },
   "observability": {
     "enabled": true,
     "traces": {
@@ -24,7 +29,8 @@
     "binding": "AI"
   },
   "vars": {
-    "CORS_ORIGIN": "http://localhost:3000"
+    // Comma-separated. Worker also always allows http://localhost:3000 and http://127.0.0.1:3000.
+    "CORS_ORIGIN": "http://localhost:3000,http://127.0.0.1:3000"
   }
   // Set SESSION_SECRET via `wrangler secret put SESSION_SECRET` (remote)
   // or workers/.dev.vars (local). See README.

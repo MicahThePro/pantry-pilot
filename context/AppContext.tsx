@@ -57,8 +57,15 @@ import type {
   UserProfile,
 } from '@/types';
 
+/** Stable auth machine — gates must not redirect until past `loading`. */
+export type AuthStatus = 'loading' | 'authenticated' | 'anonymous' | 'error';
+
 interface AppContextValue {
   hydrated: boolean;
+  /** Prefer this over inferring from session during bootstrap (prevents path flicker). */
+  authStatus: AuthStatus;
+  authError: string | null;
+  refreshSession: () => Promise<void>;
   session: AuthSession | null;
   profile: UserProfile | null;
   dayPlans: DayPlan[];
@@ -75,7 +82,10 @@ interface AppContextValue {
   weeklyCostUSD: number;
   wasteEfficiencyPct: number;
   setProfile: (p: UserProfile) => void;
-  generatePlan: (profile?: UserProfile) => Promise<string[]>;
+  generatePlan: (
+    profile?: UserProfile,
+    options?: { onProgress?: (message: string) => void }
+  ) => Promise<string[]>;
   updateMealSlot: (slotId: string, patch: Partial<MealSlot>) => void;
   swapMeal: (slotId: string, recipeId: string) => void;
   toggleGroceryChecked: (ingredientId: string) => void;
@@ -123,6 +133,8 @@ function recomputeDerived(
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('loading');
+  const [authError, setAuthError] = useState<string | null>(null);
   const [session, setSession] = useState<AuthSession | null>(null);
   const [state, setState] = useState<AppPersistedState>(emptyState);
   const [calculationLog, setCalculationLog] = useState<string[]>([]);
@@ -130,6 +142,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [batchCompleted, setBatchCompleted] = useState<Set<string>>(new Set());
   const skipNextPersist = useRef(true);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hydrateGen = useRef(0);
 
   const queuePersist = useCallback((next: AppPersistedState) => {
     if (!session) return;
@@ -139,43 +152,63 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }, 350);
   }, [session]);
 
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const result = await fetchSession();
-      if (cancelled) return;
-      if (result.ok && result.session && result.state) {
-        skipNextPersist.current = true;
-        const hydratedState = result.state.profile
-          ? {
-              ...result.state,
-              profile: sanitizeProfileTargets(result.state.profile),
-            }
-          : result.state;
-        hydrateCatalogFromProfile(hydratedState.profile);
-        // Repair zero macros on catalog recipes restored from D1.
-        if (hydratedState.profile?.catalogRecipes?.length) {
-          const { ensureRecipeMacros } = await import('@/lib/nutrition');
-          const { registerRecipes } = await import('@/lib/catalog');
-          const fixed = hydratedState.profile.catalogRecipes.map((r) => ensureRecipeMacros(r));
-          registerRecipes(fixed);
-          hydratedState.profile = {
-            ...hydratedState.profile,
-            catalogRecipes: fixed,
-          };
+  const applyHydratedSession = useCallback(async (sess: AuthSession, rawState: AppPersistedState) => {
+    skipNextPersist.current = true;
+    const hydratedState = rawState.profile
+      ? {
+          ...rawState,
+          profile: sanitizeProfileTargets(rawState.profile),
         }
-        setSession(result.session);
-        setState(hydratedState);
-      } else {
-        setSession(null);
-        setState(emptyState());
-      }
-      setHydrated(true);
-    })();
-    return () => {
-      cancelled = true;
-    };
+      : rawState;
+    hydrateCatalogFromProfile(hydratedState.profile);
+    // Repair zero macros on catalog recipes restored from D1.
+    if (hydratedState.profile?.catalogRecipes?.length) {
+      const { ensureRecipeMacros } = await import('@/lib/nutrition');
+      const { registerRecipes } = await import('@/lib/catalog');
+      const fixed = hydratedState.profile.catalogRecipes.map((r) => ensureRecipeMacros(r));
+      registerRecipes(fixed);
+      hydratedState.profile = {
+        ...hydratedState.profile,
+        catalogRecipes: fixed,
+      };
+    }
+    setSession(sess);
+    setState(hydratedState);
+    setAuthStatus('authenticated');
+    setAuthError(null);
   }, []);
+
+  const refreshSession = useCallback(async () => {
+    const gen = ++hydrateGen.current;
+    setAuthStatus((prev) => (prev === 'authenticated' ? prev : 'loading'));
+    setAuthError(null);
+    const result = await fetchSession();
+    if (gen !== hydrateGen.current) return;
+
+    if (result.ok && result.session && result.state) {
+      await applyHydratedSession(result.session, result.state);
+      setHydrated(true);
+      return;
+    }
+    if (result.ok && result.session === null) {
+      // Confirmed anonymous (401) — only clear if we are not mid sign-in.
+      setSession(null);
+      setState(emptyState());
+      setAuthStatus('anonymous');
+      setAuthError(null);
+      setHydrated(true);
+      return;
+    }
+    // Network / CORS / 5xx: do NOT flip authenticated → anonymous (path flicker).
+    const message = !result.ok ? result.error : 'Session check failed';
+    setAuthError(message);
+    setAuthStatus((prev) => (prev === 'authenticated' ? 'authenticated' : 'error'));
+    setHydrated(true);
+  }, [applyHydratedSession]);
+
+  useEffect(() => {
+    void refreshSession();
+  }, [refreshSession]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -211,7 +244,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const generatePlan = useCallback(
-    async (profileOverride?: UserProfile) => {
+    async (
+      profileOverride?: UserProfile,
+      options?: { onProgress?: (message: string) => void }
+    ) => {
       const base = profileOverride ?? state.profile;
       if (!base) return [];
 
@@ -226,10 +262,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         cookTimeCapMins: base.cookTimeCapMins ?? 45,
       });
 
+      options?.onProgress?.('Reading your preferences (diet, allergies, pantry, budget)…');
       hydrateCatalogFromProfile(normalized);
-      const aiPool = await fetchAiMealPool(normalized);
+      const aiPool = await fetchAiMealPool(normalized, { onProgress: options?.onProgress });
 
       // AI / generative recipes only — engines handle scoring, grocery, batch, macros.
+      options?.onProgress?.('Scoring pantry match, leftovers, and daily targets…');
       const result = generateMealPlan(normalized, { recipes: aiPool.recipes });
 
       // Re-snapshot after mealEngine re-registers ingredient-based macros.
@@ -240,6 +278,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       hydrateCatalogFromProfile(profile);
 
+      options?.onProgress?.('Building grocery list + batch-prep timeline…');
       const saved = result.grocery.reduce((s, g) => s + g.moneySavedUSD, 0);
       const waste = estimateWastePreventedLbs(result.grocery);
       const meals = result.dayPlans.reduce((s, d) => s + d.meals.length, 0);
@@ -464,12 +503,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const applyAuthResult = useCallback((result: Extract<AuthResult, { ok: true }>) => {
     skipNextPersist.current = true;
+    hydrateGen.current += 1; // invalidate in-flight refresh that could wipe the new session
     const next = result.state.profile
       ? { ...result.state, profile: sanitizeProfileTargets(result.state.profile) }
       : result.state;
     hydrateCatalogFromProfile(next.profile);
     setSession(result.session);
     setState(next);
+    setAuthStatus('authenticated');
+    setAuthError(null);
+    setHydrated(true);
   }, []);
 
   const signUp = useCallback(
@@ -498,6 +541,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     if (persistTimer.current) clearTimeout(persistTimer.current);
+    hydrateGen.current += 1;
     await authSignOut();
     skipNextPersist.current = true;
     setSession(null);
@@ -505,10 +549,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setBatchCompleted(new Set());
     setCalculationLog([]);
     setMealPlanSource(null);
+    setAuthStatus('anonymous');
+    setAuthError(null);
+    setHydrated(true);
   }, []);
 
   const resetAll = useCallback(async () => {
     if (persistTimer.current) clearTimeout(persistTimer.current);
+    hydrateGen.current += 1;
     await authSignOut();
     if (session) {
       await apiResetState().catch(() => undefined);
@@ -519,6 +567,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setMealPlanSource(null);
     setSession(null);
     setState(emptyState());
+    setAuthStatus('anonymous');
+    setAuthError(null);
+    setHydrated(true);
   }, [session]);
 
   const setOnboardingComplete = useCallback(
@@ -530,6 +581,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value: AppContextValue = {
     hydrated,
+    authStatus,
+    authError,
+    refreshSession,
     session,
     profile: state.profile,
     dayPlans: state.dayPlans,

@@ -488,53 +488,98 @@ type ResponseFormat =
   | { type: 'json_schema'; json_schema: typeof RECIPE_JSON_SCHEMA }
   | { type: 'json_object' };
 
+/** Per-attempt budget — free-tier glm can stall; fail fast for SPA fallback. */
+export const AI_ATTEMPT_TIMEOUT_MS = 8_000;
+/** Whole handler budget (one primary attempt + one quick retry). */
+export const AI_OVERALL_TIMEOUT_MS = 12_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 async function runModel(
   env: Env,
   system: string,
   user: string,
-  responseFormat: ResponseFormat
+  responseFormat: ResponseFormat,
+  timeoutMs: number
 ): Promise<unknown> {
   const run = env.AI!.run.bind(env.AI) as (
     model: string,
     inputs: Record<string, unknown>
   ) => Promise<unknown>;
-  return run(WORKERS_AI_MODEL, {
+  // Smaller completion budget → faster free-tier responses; 4–6 compact recipes fit.
+  const inference = run(WORKERS_AI_MODEL, {
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: user },
     ],
-    // glm-4.7-flash prefers max_completion_tokens; keep max_tokens for older runtimes.
-    max_tokens: 6144,
-    max_completion_tokens: 6144,
-    temperature: 0.6,
+    max_tokens: 3072,
+    max_completion_tokens: 3072,
+    temperature: 0.55,
     response_format: responseFormat,
   });
+  return withTimeout(inference, timeoutMs, `Workers AI (${responseFormat.type})`);
+}
+
+export interface GenerateMealsOptions {
+  overallTimeoutMs?: number;
+  attemptTimeoutMs?: number;
 }
 
 export async function generateMealsWithWorkersAI(
   env: Env,
-  prefs: GeneratePrefs
+  prefs: GeneratePrefs,
+  options: GenerateMealsOptions = {}
 ): Promise<GenerateMealsResult> {
   const log: string[] = [];
   if (!env.AI) {
     throw new Error('Workers AI binding is not configured (missing AI in wrangler.jsonc)');
   }
 
+  const overallMs = options.overallTimeoutMs ?? AI_OVERALL_TIMEOUT_MS;
+  const attemptMs = options.attemptTimeoutMs ?? AI_ATTEMPT_TIMEOUT_MS;
+  const deadline = Date.now() + overallMs;
+
+  const remaining = () => Math.max(500, deadline - Date.now());
+
   const recipeCount = targetRecipeCount(prefs);
   const { system, user } = buildPrompt(prefs, recipeCount);
-  log.push(`Calling Workers AI (${WORKERS_AI_MODEL}) for ${recipeCount} preference-aware recipes…`);
+  log.push(
+    `Calling Workers AI (${WORKERS_AI_MODEL}) for ${recipeCount} recipes (≤${Math.round(overallMs / 1000)}s budget)…`
+  );
+
+  const runWithinBudget = async (
+    format: ResponseFormat,
+    label: string
+  ): Promise<unknown> => {
+    const ms = Math.min(attemptMs, remaining());
+    if (ms < 500) throw new Error(`Workers AI overall budget exhausted before ${label}`);
+    return runModel(env, system, user, format, ms);
+  };
 
   let result: unknown;
   try {
-    result = await runModel(env, system, user, {
-      type: 'json_schema',
-      json_schema: RECIPE_JSON_SCHEMA,
-    });
+    result = await runWithinBudget(
+      { type: 'json_schema', json_schema: RECIPE_JSON_SCHEMA },
+      'json_schema'
+    );
   } catch (err) {
     const first = formatAiError(err);
-    log.push(`json_schema attempt failed (${first}) — retrying with json_object…`);
+    if (remaining() < 1500) {
+      throw new Error(first);
+    }
+    log.push(`json_schema attempt failed (${first}) — one quick json_object retry…`);
     try {
-      result = await runModel(env, system, user, { type: 'json_object' });
+      result = await runWithinBudget({ type: 'json_object' }, 'json_object');
     } catch (err2) {
       throw new Error(formatAiError(err2));
     }
@@ -544,10 +589,16 @@ export async function generateMealsWithWorkersAI(
   try {
     parsed = parseRecipesFromModel(result);
   } catch (parseErr) {
-    // Schema mode sometimes returns non-JSON chatter; one more loose json_object pass.
-    log.push(`Parse failed (${parseErr instanceof Error ? parseErr.message : 'unknown'}) — retrying json_object…`);
+    if (remaining() < 1500) {
+      throw new Error(
+        formatAiError(parseErr instanceof Error ? parseErr : new Error(String(parseErr)))
+      );
+    }
+    log.push(
+      `Parse failed (${parseErr instanceof Error ? parseErr.message : 'unknown'}) — one quick json_object retry…`
+    );
     try {
-      result = await runModel(env, system, user, { type: 'json_object' });
+      result = await runWithinBudget({ type: 'json_object' }, 'json_object-parse-retry');
       parsed = parseRecipesFromModel(result);
     } catch (err2) {
       throw new Error(formatAiError(err2));
