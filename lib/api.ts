@@ -124,6 +124,16 @@ export async function apiSignin(input: {
   });
 }
 
+/** Exchange a Microsoft Entra ID token for a Worker `pp_session` cookie (+ link/create D1 user). */
+export async function apiMicrosoftAuth(input: {
+  idToken: string;
+}): Promise<ApiResult<MeResponse>> {
+  return request<MeResponse>('/auth/microsoft', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
 export async function apiSignout(): Promise<ApiResult<{ ok: boolean }>> {
   return request<{ ok: boolean }>('/auth/signout', { method: 'POST', body: '{}' });
 }

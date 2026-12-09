@@ -8,8 +8,11 @@ import {
   findSessionByTokenHash,
   findUserByEmail,
   findUserById,
+  findUserByMicrosoftOid,
   getAccountState,
   insertUser,
+  isPasswordLoginEnabled,
+  linkMicrosoftOid,
   patchAccountState,
   resetAccountState,
   saveAccountState,
@@ -24,6 +27,7 @@ import {
   setCookie,
   withCors,
 } from './http';
+import { verifyMicrosoftIdToken } from './microsoft';
 import {
   DEFAULT_SUBSCRIPTION,
   SESSION_COOKIE,
@@ -32,6 +36,7 @@ import {
   type Env,
   type MeResponse,
   type SubscriptionState,
+  type UserRow,
 } from './types';
 
 function normalizeEmail(email: string): string {
@@ -174,7 +179,13 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if (!email || !password) return error('Enter your email and password.');
 
     const user = await findUserByEmail(env, email);
-    if (!user || !(await verifyPassword(password, user.password_salt, user.password_hash))) {
+    if (!user || !isPasswordLoginEnabled(user)) {
+      if (user && user.microsoft_oid) {
+        return error('This account uses Microsoft sign-in. Use Continue with Microsoft.', 401);
+      }
+      return error('Email or password is incorrect.', 401);
+    }
+    if (!(await verifyPassword(password, user.password_salt, user.password_hash))) {
       return error('Email or password is incorrect.', 401);
     }
 
@@ -183,6 +194,56 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const state = await getAccountState(env, user.id);
     const payload: MeResponse = { user: toPublicUser(user), state };
     const res = json(payload);
+    res.headers.append('Set-Cookie', cookie);
+    return res;
+  }
+
+  if (method === 'POST' && path === '/auth/microsoft') {
+    const body = await readJson<{ idToken?: string }>(request);
+    if (!body?.idToken || typeof body.idToken !== 'string') {
+      return error('Expected { idToken } from Microsoft sign-in.');
+    }
+
+    const verified = await verifyMicrosoftIdToken(env, body.idToken);
+    if (!verified.ok) return error(verified.error, 401);
+
+    const { oid, email, name } = verified.claims;
+    let user: UserRow | null = await findUserByMicrosoftOid(env, oid);
+    let created = false;
+
+    if (!user) {
+      const byEmail = await findUserByEmail(env, email);
+      if (byEmail) {
+        // Link Microsoft identity to the existing email/password (or prior) account.
+        if (byEmail.microsoft_oid && byEmail.microsoft_oid !== oid) {
+          return error('This email is already linked to a different Microsoft account.', 409);
+        }
+        await linkMicrosoftOid(env, byEmail.id, oid, name);
+        user = await findUserById(env, byEmail.id);
+      } else {
+        const userId = randomId();
+        // SSO-only: empty password placeholders (password sign-in disabled until they set one later).
+        await insertUser(env, {
+          id: userId,
+          email,
+          name,
+          passwordHash: '',
+          passwordSalt: '',
+          microsoftOid: oid,
+        });
+        await ensureAccountState(env, userId);
+        user = await findUserById(env, userId);
+        created = true;
+      }
+    }
+
+    if (!user) return error('Could not create or load account.', 500);
+
+    await deleteUserSessions(env, user.id);
+    const cookie = await createSessionCookie(env, request, user.id);
+    const state = await getAccountState(env, user.id);
+    const payload: MeResponse = { user: toPublicUser(user), state };
+    const res = json(payload, { status: created ? 201 : 200 });
     res.headers.append('Set-Cookie', cookie);
     return res;
   }

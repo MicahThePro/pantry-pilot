@@ -20,6 +20,7 @@ import {
 import {
   fetchSession,
   signIn as authSignIn,
+  signInWithMicrosoft as authSignInWithMicrosoft,
   signOut as authSignOut,
   signUp as authSignUp,
   type AuthResult,
@@ -80,6 +81,8 @@ interface AppContextValue {
   startFreeTrial: () => Promise<void>;
   signUp: (input: { name: string; email: string; password: string }) => Promise<AuthResult>;
   signIn: (input: { email: string; password: string }) => Promise<AuthResult>;
+  signInWithMicrosoft: () => Promise<AuthResult>;
+  applyAuthResult: (result: Extract<AuthResult, { ok: true }>) => void;
   signOut: () => Promise<void>;
   resetAll: () => Promise<void>;
   setOnboardingComplete: (v: boolean) => void;
@@ -398,28 +401,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
+  const applyAuthResult = useCallback((result: Extract<AuthResult, { ok: true }>) => {
+    skipNextPersist.current = true;
+    setSession(result.session);
+    setState(result.state);
+  }, []);
+
   const signUp = useCallback(
     async (input: { name: string; email: string; password: string }): Promise<AuthResult> => {
       const result = await authSignUp(input);
-      if (result.ok) {
-        skipNextPersist.current = true;
-        setSession(result.session);
-        setState(result.state);
-      }
+      if (result.ok) applyAuthResult(result);
       return result;
     },
-    []
+    [applyAuthResult]
   );
 
-  const signIn = useCallback(async (input: { email: string; password: string }): Promise<AuthResult> => {
-    const result = await authSignIn(input);
-    if (result.ok) {
-      skipNextPersist.current = true;
-      setSession(result.session);
-      setState(result.state);
-    }
+  const signIn = useCallback(
+    async (input: { email: string; password: string }): Promise<AuthResult> => {
+      const result = await authSignIn(input);
+      if (result.ok) applyAuthResult(result);
+      return result;
+    },
+    [applyAuthResult]
+  );
+
+  const signInWithMicrosoft = useCallback(async (): Promise<AuthResult> => {
+    const result = await authSignInWithMicrosoft();
+    if (result.ok) applyAuthResult(result);
     return result;
-  }, []);
+  }, [applyAuthResult]);
 
   const signOut = useCallback(async () => {
     if (persistTimer.current) clearTimeout(persistTimer.current);
@@ -482,6 +492,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     startFreeTrial,
     signUp,
     signIn,
+    signInWithMicrosoft,
+    applyAuthResult,
     signOut,
     resetAll,
     setOnboardingComplete,

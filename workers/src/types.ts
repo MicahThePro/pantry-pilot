@@ -2,6 +2,12 @@ export interface Env {
   DB: D1Database;
   SESSION_SECRET: string;
   CORS_ORIGIN: string;
+  /** Same Entra app (client) ID as NEXT_PUBLIC_AZURE_CLIENT_ID on the frontend. */
+  AZURE_CLIENT_ID?: string;
+  /** Tenant GUID, or `common` / `organizations` / `consumers`. Optional if AZURE_AUTHORITY is set. */
+  AZURE_TENANT_ID?: string;
+  /** e.g. https://login.microsoftonline.com/common — used to derive tenant when TENANT_ID unset. */
+  AZURE_AUTHORITY?: string;
 }
 
 export interface UserRow {
@@ -10,6 +16,7 @@ export interface UserRow {
   name: string;
   password_hash: string;
   password_salt: string;
+  microsoft_oid: string | null;
   created_at: string;
   updated_at: string;
 }

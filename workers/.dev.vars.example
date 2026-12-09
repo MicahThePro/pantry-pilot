@@ -1,3 +1,11 @@
 # Copy to workers/.dev.vars for local `wrangler dev` (gitignored).
 # Use a long random string in production via `wrangler secret put SESSION_SECRET`.
 SESSION_SECRET=local-dev-session-secret-change-me
+
+# Microsoft Entra ID — same app registration as the Next.js NEXT_PUBLIC_AZURE_* vars.
+# Required for POST /auth/microsoft (ID token verification). Optional if you only use email/password.
+AZURE_CLIENT_ID=
+# Tenant GUID, or common | organizations | consumers (default: common)
+AZURE_TENANT_ID=common
+# Optional; used to derive tenant if AZURE_TENANT_ID is unset
+AZURE_AUTHORITY=https://login.microsoftonline.com/common
