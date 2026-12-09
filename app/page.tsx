@@ -2,16 +2,11 @@
 
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { ArrowRight, Leaf, Scale } from 'lucide-react';
-import { useApp } from '@/context/AppContext';
-import { MicrosoftAuthControl } from '@/components/auth/MicrosoftAuthControl';
 import { Button, MicroLabel } from '@/components/ui';
 import { formatAmount } from '@/lib/unitConverter';
 
 export default function LandingPage() {
-  const router = useRouter();
-  const { loadDemo } = useApp();
   const [takeout, setTakeout] = useState(85);
   const [wastePct, setWastePct] = useState(18);
   const [grocerySpend, setGrocerySpend] = useState(120);
@@ -39,15 +34,19 @@ export default function LandingPage() {
             <a href="#pricing" className="hover:text-zinc-900">
               Pricing
             </a>
-            <MicrosoftAuthControl />
-            <Link href="/onboarding">
-              <Button>Start 30-Day Free Trial</Button>
+            <Link href="/signin" className="hover:text-zinc-900">
+              Sign in
+            </Link>
+            <Link href="/signup">
+              <Button>Start free trial</Button>
             </Link>
           </nav>
           <div className="flex items-center gap-2 md:hidden">
-            <MicrosoftAuthControl />
-            <Link href="/onboarding">
-              <Button className="px-3 py-2 text-xs">Free Trial</Button>
+            <Link href="/signin" className="text-xs text-zinc-600">
+              Sign in
+            </Link>
+            <Link href="/signup">
+              <Button className="px-3 py-2 text-xs">Free trial</Button>
             </Link>
           </div>
         </div>
@@ -55,37 +54,31 @@ export default function LandingPage() {
 
       <section className="mx-auto grid max-w-6xl gap-10 px-4 py-16 md:grid-cols-2 md:py-24">
         <div className="animate-fade-up">
-          <MicroLabel>Zero-waste meal prep</MicroLabel>
+          <MicroLabel>Less waste, smarter groceries</MicroLabel>
           <h1 className="font-display mt-3 text-4xl font-semibold tracking-tight text-zinc-900 md:text-5xl">
             PantryPilot
           </h1>
           <p className="mt-4 max-w-md text-lg text-zinc-600">
-            Turn fridge leftovers into a batch-cook plan and a consolidated grocery list — scored for
-            macros, budget, and waste prevention.
+            Turn what&apos;s already in your fridge into a cook-once plan and one shopping list —
+            sized for your calories, protein, and weekly grocery budget.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
-            <Link href="/onboarding">
+            <Link href="/signup">
               <Button>
-                Build My Plan (Free Trial)
+                Create account &amp; start free trial
                 <ArrowRight className="h-4 w-4" strokeWidth={1.5} />
               </Button>
             </Link>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                loadDemo('gym-bro');
-                router.push('/dashboard');
-              }}
-            >
-              Load Instant Demo Account
-            </Button>
+            <Link href="/signin">
+              <Button variant="secondary">Sign in</Button>
+            </Link>
           </div>
         </div>
 
         <div className="animate-fade-up rounded-xl border border-zinc-200 bg-white p-5" style={{ animationDelay: '80ms' }}>
           <MicroLabel>Live preview</MicroLabel>
           <h2 className="font-display mt-2 text-xl font-semibold tracking-tight">
-            3 fridge items → zero-waste receipt
+            3 fridge items → smarter shopping list
           </h2>
           <div className="mt-4 space-y-2">
             {[
@@ -112,7 +105,7 @@ export default function LandingPage() {
             ))}
           </div>
           <div className="mt-4 flex items-center justify-between border-t border-zinc-200 pt-3 text-sm">
-            <span className="text-zinc-600">Pantry credit</span>
+            <span className="text-zinc-600">Credit for food you already have</span>
             <span className="font-mono tabular-nums text-emerald-800">−$12.40</span>
           </div>
         </div>
@@ -237,15 +230,15 @@ export default function LandingPage() {
             </table>
           </div>
           <div className="mt-6">
-            <Link href="/onboarding">
-              <Button className="w-full sm:w-auto">Start 30-Day Free Trial</Button>
+            <Link href="/signup">
+              <Button className="w-full sm:w-auto">Create account &amp; start free trial</Button>
             </Link>
           </div>
         </div>
       </section>
 
       <footer className="border-t border-zinc-200 py-8 text-center text-sm text-zinc-500">
-        PantryPilot — precision meal prep for real kitchens.
+        PantryPilot — meal prep that uses what you already have.
       </footer>
     </div>
   );

@@ -4,41 +4,26 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/context/AppContext';
+import { AuthGate } from '@/components/auth/AuthGate';
 import { Segmented } from '@/components/ui';
 import { MealPlanView } from '@/components/dashboard/MealPlanView';
 import { GroceryView } from '@/components/dashboard/GroceryView';
 import { BatchPrepView } from '@/components/dashboard/BatchPrepView';
 import { PantryView } from '@/components/dashboard/PantryView';
-import { MicrosoftAuthControl } from '@/components/auth/MicrosoftAuthControl';
 import { DevControlsBar } from '@/components/modals/DevControlsBar';
 import { PaywallModal } from '@/components/modals/PaywallModal';
 
 type View = 'meals' | 'grocery' | 'batch' | 'pantry';
 
-export default function DashboardPage() {
+function DashboardShell() {
   const router = useRouter();
-  const { hydrated, onboardingComplete, dayPlans, subscription, locked } = useApp();
+  const { subscription, locked, session, signOut } = useApp();
   const [view, setView] = useState<View>('meals');
   const [paywall, setPaywall] = useState(false);
 
   useEffect(() => {
-    if (!hydrated) return;
-    if (!onboardingComplete && dayPlans.length === 0) {
-      router.replace('/onboarding');
-    }
-  }, [hydrated, onboardingComplete, dayPlans.length, router]);
-
-  useEffect(() => {
     if (locked) setPaywall(true);
   }, [locked]);
-
-  if (!hydrated) {
-    return (
-      <div className="flex min-h-screen items-center justify-center text-sm text-zinc-500">
-        Loading workspace…
-      </div>
-    );
-  }
 
   const trialLabel =
     subscription.tier === 'PRO_ACTIVE'
@@ -68,21 +53,31 @@ export default function DashboardPage() {
               />
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <MicrosoftAuthControl />
-          <button
-            type="button"
-            onClick={() => setPaywall(true)}
-            className={`rounded-full border px-3 py-1 text-xs font-medium ${
-              subscription.tier === 'EXPIRED'
-                ? 'border-amber-200 bg-amber-50 text-amber-800'
-                : subscription.trialDaysRemaining <= 3 && subscription.tier === 'TRIAL'
+          <div className="flex items-center gap-2">
+            <span className="hidden text-xs text-zinc-500 sm:inline">{session?.email}</span>
+            <button
+              type="button"
+              onClick={() => setPaywall(true)}
+              className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                subscription.tier === 'EXPIRED'
                   ? 'border-amber-200 bg-amber-50 text-amber-800'
-                  : 'border-zinc-200 bg-zinc-100 text-zinc-700'
-            }`}
-          >
-            {trialLabel}
-          </button>
+                  : subscription.trialDaysRemaining <= 3 && subscription.tier === 'TRIAL'
+                    ? 'border-amber-200 bg-amber-50 text-amber-800'
+                    : 'border-zinc-200 bg-zinc-100 text-zinc-700'
+              }`}
+            >
+              {trialLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                signOut();
+                router.push('/signin');
+              }}
+              className="rounded-full border border-zinc-200 px-3 py-1 text-xs text-zinc-600 hover:bg-zinc-50"
+            >
+              Sign out
+            </button>
           </div>
         </div>
         <div className="border-t border-zinc-100 px-4 py-2 sm:hidden">
@@ -109,5 +104,13 @@ export default function DashboardPage() {
       <DevControlsBar />
       <PaywallModal open={paywall} onClose={() => setPaywall(false)} />
     </div>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <AuthGate require="dashboard">
+      <DashboardShell />
+    </AuthGate>
   );
 }

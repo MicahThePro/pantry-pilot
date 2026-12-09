@@ -3,17 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useApp } from '@/context/AppContext';
 import { ModalShell, Button, Input, MicroLabel, Segmented } from '@/components/ui';
-
-function formatCard(raw: string) {
-  const digits = raw.replace(/\D/g, '').slice(0, 16);
-  return digits.replace(/(\d{4})(?=\d)/g, '$1 ').trim();
-}
-
-function formatExpiry(raw: string) {
-  const digits = raw.replace(/\D/g, '').slice(0, 4);
-  if (digits.length <= 2) return digits;
-  return `${digits.slice(0, 2)}/${digits.slice(2)}`;
-}
+import { formatCardExpiry, formatCardNumber, formatCvc } from '@/lib/cardFormat';
 
 export function PaywallModal({
   open,
@@ -82,7 +72,7 @@ export function PaywallModal({
             className="mt-1 font-mono tabular-nums"
             placeholder="4242 4242 4242 4242"
             value={card}
-            onChange={(e) => setCard(formatCard(e.target.value))}
+            onChange={(e) => setCard(formatCardNumber(e.target.value))}
           />
         </div>
         <div className="grid grid-cols-2 gap-3">
@@ -92,7 +82,7 @@ export function PaywallModal({
               className="mt-1 font-mono tabular-nums"
               placeholder="MM/YY"
               value={expiry}
-              onChange={(e) => setExpiry(formatExpiry(e.target.value))}
+              onChange={(e) => setExpiry(formatCardExpiry(e.target.value))}
             />
           </div>
           <div>
@@ -101,7 +91,7 @@ export function PaywallModal({
               className="mt-1 font-mono tabular-nums"
               placeholder="123"
               value={cvc}
-              onChange={(e) => setCvc(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              onChange={(e) => setCvc(formatCvc(e.target.value))}
             />
           </div>
         </div>

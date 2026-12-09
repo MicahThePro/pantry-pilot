@@ -175,6 +175,8 @@ export interface AppPersistedState {
   customGroceryItems: CustomGroceryItem[];
   subscription: SubscriptionState;
   onboardingComplete: boolean;
+  /** Mock card collected; free trial is active. */
+  trialCardVerified: boolean;
   demoPersona?: string;
 }
 
