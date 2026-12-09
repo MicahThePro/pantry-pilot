@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pantrypilot-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  // Local/dev placeholder. After `wrangler d1 create pantrypilot`, replace
+  // database_id with the real id printed by Wrangler (also update README).
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pantrypilot",
+      "database_id": "00000000-0000-0000-0000-000000000001",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "CORS_ORIGIN": "http://localhost:3000"
+  }
+  // Set SESSION_SECRET via `wrangler secret put SESSION_SECRET` (remote)
+  // or workers/.dev.vars (local). See README.
+}

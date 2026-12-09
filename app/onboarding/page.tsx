@@ -156,8 +156,7 @@ function OnboardingFlow() {
             <button
               type="button"
               onClick={() => {
-                signOut();
-                router.push('/signin');
+                void signOut().then(() => router.push('/signin'));
               }}
               className="text-xs text-zinc-500 hover:text-zinc-900"
             >

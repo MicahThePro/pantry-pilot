@@ -29,39 +29,19 @@ export function emptyState(): AppPersistedState {
   };
 }
 
+/** @deprecated Account state is persisted via the Cloudflare Worker + D1 API. */
 export function loadState(): AppPersistedState {
-  if (typeof window === 'undefined') return emptyState();
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return emptyState();
-    const parsed = JSON.parse(raw) as AppPersistedState;
-    if (!parsed || parsed.version !== STORAGE_VERSION) {
-      return emptyState();
-    }
-    return {
-      ...emptyState(),
-      ...parsed,
-      subscription: { ...DEFAULT_SUBSCRIPTION, ...parsed.subscription },
-      trialCardVerified: Boolean(parsed.trialCardVerified),
-    };
-  } catch {
-    return emptyState();
-  }
+  return emptyState();
 }
 
+/** @deprecated Account state is persisted via the Cloudflare Worker + D1 API. */
 export function saveState(state: AppPersistedState): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // quota / private mode
-  }
+  void state;
+  // no-op — kept for transitional imports
 }
 
 export function resetState(): AppPersistedState {
-  const fresh = emptyState();
-  saveState(fresh);
-  return fresh;
+  return emptyState();
 }
 
 export type DemoPersonaId = 'gym-bro' | 'veg-student' | 'family-batch';

@@ -27,10 +27,10 @@ export default function SignInPage() {
     router.replace('/onboarding');
   }, [hydrated, session, trialCardVerified, onboardingComplete, dayPlans.length, router]);
 
-  function onSubmit(e: FormEvent) {
+  async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError('');
-    const result = signIn({ email, password });
+    const result = await signIn({ email, password });
     if (!result.ok) {
       setError(result.error);
       return;
@@ -51,7 +51,7 @@ export default function SignInPage() {
   return (
     <AuthCard
       title="Sign in"
-      subtitle="Use the email and password you created. Demo credentials are shared separately — there is no Instant Demo shortcut."
+      subtitle="Use the email and password you created. There is no Instant Demo shortcut — sign in with a real account."
       footer={
         <>
           New here?{' '}
