@@ -11,6 +11,7 @@ import { INGREDIENTS } from '@/data/ingredients';
 import { registerIngredients } from '@/lib/catalog';
 import { useApp } from '@/context/AppContext';
 import { cn } from '@/lib/cn';
+import { calcDailyTargetsFromStats, sanitizeDailyTargets } from '@/lib/nutrition';
 import type {
   CatalogFoodHit,
   CookingStyle,
@@ -43,23 +44,6 @@ const DIETS = [
   { id: 'nut-free', label: 'Nut-free' },
   { id: 'high-protein', label: 'Higher protein' },
 ];
-
-function calcDailyTargets(weightLbs: number, activity: number, goal: Goal) {
-  const maintenance = weightLbs * 10 * activity;
-  let calories = maintenance;
-  if (goal === 'cut') calories = maintenance * 0.8;
-  if (goal === 'bulk') calories = maintenance * 1.12;
-  if (goal === 'budget-saver') calories = maintenance * 0.95;
-  const protein = Math.round(weightLbs * (goal === 'bulk' ? 1.0 : 0.9));
-  const fat = Math.round((calories * 0.25) / 9);
-  const carbs = Math.round((calories - protein * 4 - fat * 9) / 4);
-  return {
-    calories: Math.round(calories),
-    protein,
-    carbs: Math.max(80, carbs),
-    fat,
-  };
-}
 
 function ensureCatalogIngredient(hit: CatalogFoodHit) {
   if (hit.ingredient) registerIngredients([hit.ingredient]);
@@ -102,7 +86,10 @@ function OnboardingFlow() {
   const [logProgress, setLogProgress] = useState(0);
 
   const targets = useMemo(
-    () => (manualTargets ? manual : calcDailyTargets(weight, activity, goal)),
+    () =>
+      manualTargets
+        ? sanitizeDailyTargets(manual)
+        : calcDailyTargetsFromStats(weight, activity, goal),
     [manualTargets, weight, activity, goal, manual]
   );
 
@@ -268,9 +255,13 @@ function OnboardingFlow() {
                 Weight (lbs)
                 <Input
                   type="number"
+                  min={80}
                   className="mt-1 font-mono tabular-nums"
                   value={weight}
-                  onChange={(e) => setWeight(Number(e.target.value))}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n) && n > 0) setWeight(n);
+                  }}
                 />
               </label>
               <label className="block text-sm">
@@ -278,9 +269,14 @@ function OnboardingFlow() {
                 <Input
                   type="number"
                   step="0.1"
+                  min={1.1}
+                  max={2.4}
                   className="mt-1 font-mono tabular-nums"
                   value={activity}
-                  onChange={(e) => setActivity(Number(e.target.value))}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n) && n > 0) setActivity(n);
+                  }}
                 />
                 <span className="mt-1 block text-xs text-zinc-500">
                   1.2 mostly sitting · 1.4 some movement · 1.6 workouts most days
@@ -638,9 +634,11 @@ function OnboardingFlow() {
                               type="number"
                               className="mt-1 font-mono tabular-nums"
                               value={manual[k]}
-                              onChange={(e) =>
-                                setManual((m) => ({ ...m, [k]: Number(e.target.value) }))
-                              }
+                              onChange={(e) => {
+                                const n = Number(e.target.value);
+                                if (!Number.isFinite(n)) return;
+                                setManual((m) => ({ ...m, [k]: n }));
+                              }}
                             />
                           </label>
                         ))}

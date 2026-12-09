@@ -361,13 +361,33 @@ function normalizeRecipe(raw: Record<string, unknown>, index: number): Generated
       freezerFriendly: Boolean(storage.freezerFriendly ?? true),
       reheatInstructions: String(storage.reheatInstructions ?? 'Microwave until hot.'),
     },
-    macrosPerServing: {
-      calories: Math.max(50, asNumber(macros.calories, 450)),
-      protein: Math.max(1, asNumber(macros.protein, 30)),
-      carbs: Math.max(1, asNumber(macros.carbs, 40)),
-      fat: Math.max(1, asNumber(macros.fat, 15)),
-      fiber: Math.max(0, asNumber(macros.fiber, 6)),
-    },
+    macrosPerServing: (() => {
+      const calories = asNumber(macros.calories, NaN);
+      const protein = asNumber(macros.protein, NaN);
+      const carbs = asNumber(macros.carbs, NaN);
+      const fat = asNumber(macros.fat, NaN);
+      const fiber = asNumber(macros.fiber, NaN);
+      const usable =
+        Number.isFinite(calories) &&
+        calories >= 50 &&
+        Number.isFinite(protein) &&
+        protein > 0 &&
+        Number.isFinite(fat) &&
+        fat >= 0 &&
+        Number.isFinite(carbs) &&
+        carbs >= 0;
+      // Zeros / missing → sensible defaults; client also recomputes from ingredients.
+      if (!usable) {
+        return { calories: 450, protein: 30, carbs: 40, fat: 15, fiber: 6 };
+      }
+      return {
+        calories: Math.round(calories),
+        protein: Math.round(protein),
+        carbs: Math.round(carbs),
+        fat: Math.round(fat),
+        fiber: Math.max(0, Math.round(Number.isFinite(fiber) ? fiber : 6)),
+      };
+    })(),
     ingredients,
     instructions,
     batchScalingNotes: raw.batchScalingNotes ? String(raw.batchScalingNotes) : undefined,
